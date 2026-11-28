@@ -1,0 +1,27 @@
+/**
+ * deshare: turn a pasted share link (Dropbox, Google Drive, a plain media URL) into what a web page
+ * can actually use: a URL a media element plays, a URL `fetch()` reads, a folder's files, or the
+ * checked bytes, and, when the browser cannot, the reason and what would make it work (a proxy, a key).
+ *
+ * ```ts
+ * import { resolve } from 'deshare';
+ * resolve('https://www.dropbox.com/scl/fo/…?rlkey=…&dl=0').kind   // 'archive'
+ * ```
+ *
+ * Configure once with `createDeshare({ fetch, proxy, keys, adapters })`.
+ */
+import { createDeshare } from './deshare';
+
+export { createDeshare, proxyVia, DFLT_MAX_BYTES } from './deshare';
+export type { Deshare, DeshareOptions, FetchMediaOptions, FetchedMedia, Target } from './deshare';
+export { defaultAdapters, dropbox, gdrive, onedrive, http, driveMediaUrl, DRIVE_API } from './adapters';
+export { sniff } from './sniff';
+export type { MediaFamily, Sniffed } from './sniff';
+export { redact } from './urls';
+export { DeshareError } from './types';
+export type { Adapter, AsyncOptions, Context, DeshareErrorCode, Entry, Keys, LinkKind, ListOptions, Proxy, ReadAccess, Resolved, Use } from './types';
+
+const plain = createDeshare();
+
+/** `resolve` on a default instance (no keys, no proxy): pure, needs no configuration. */
+export const resolve = (link: string) => plain.resolve(link);
