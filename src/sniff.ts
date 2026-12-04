@@ -88,5 +88,8 @@ export function familyOf(type: string): MediaFamily {
  * `fetchMedia` (`file-type` returns `{ ext, mime }`: `sniffedFromMime(t.mime)`).
  */
 export function sniffedFromMime(type: string): Sniffed {
-  return { family: familyOf(type), type: (type.split(';')[0] ?? '').trim().toLowerCase() };
+  const t = (type.split(';')[0] ?? '').trim().toLowerCase();
+  // Richer sniffers report an audio-only WebM/MP4/Matroska as video: like the built-in table, leave that call to the declared type.
+  const container = t === 'video/webm' || t === 'video/mp4' || t === 'video/x-matroska';
+  return container ? { family: 'video', type: t, container: true } : { family: familyOf(t), type: t };
 }

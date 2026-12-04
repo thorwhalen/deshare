@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createDeshare, DeshareError, sniff, sniffedFromMime } from '../src';
+import { createDeshare, DeshareError, sniff, sniffedFromMime, type FetchMediaOptions } from '../src';
 
 const ID3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
 const HTML = new TextEncoder().encode('<!DOCTYPE html><html><body>Sign in</body></html>');
@@ -98,7 +98,58 @@ describe('fetchMedia sniff', () => {
   });
 
   it('sniffedFromMime maps a MIME type to a family', () => {
-    expect(sniffedFromMime('Video/MP4; codecs=x')).toEqual({ family: 'video', type: 'video/mp4' });
+    expect(sniffedFromMime('Video/MP4; codecs=x')).toEqual({ family: 'video', type: 'video/mp4', container: true });
+    expect(sniffedFromMime('audio/flac')).toEqual({ family: 'audio', type: 'audio/flac' });
     expect(sniffedFromMime('application/x-foo')).toEqual({ family: 'unknown', type: 'application/x-foo' });
+  });
+});
+
+describe('fetchMedia sink: failure paths', () => {
+  it('aborts the sink when the failure comes before any byte (a 404)', async () => {
+    const s = recordingSink();
+    const fn = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
+    const err = await createDeshare({ fetch: fn, browser: false }).fetchMedia(URL_, { sink: s.stream }).catch((e) => e);
+    expect(err.code).toBe('not-found');
+    expect(s.state.aborted).toBeDefined();
+    expect(s.stream.locked).toBe(false);
+  });
+
+  it('a sink whose write rejects is a DeshareError with code sink', async () => {
+    const bad = new WritableStream<Uint8Array>({ write: () => Promise.reject(new Error('disk full')) });
+    const err = await createDeshare({ fetch: chunked(new Uint8Array([...ID3, ...new Uint8Array(500)]), 50), browser: false }).fetchMedia(URL_, { sink: bad }).catch((e) => e);
+    expect(err).toBeInstanceOf(DeshareError);
+    expect(err.code).toBe('sink');
+  });
+
+  it('the caller\'s abort ends the call even while the sniffer stalls, and aborts the sink', async () => {
+    const s = recordingSink();
+    const ac = new AbortController();
+    const stalled = () => new Promise<never>(() => undefined);
+    const p = createDeshare({ fetch: chunked(ID3, 50), browser: false }).fetchMedia(URL_, { sink: s.stream, sniff: stalled, signal: ac.signal }).catch((e) => e);
+    setTimeout(() => ac.abort(new Error('stop')), 10);
+    expect((await p).message).toBe('stop');
+    expect(s.state.aborted).toBeDefined();
+  });
+
+  it('a throwing or malformed custom sniffer is a DeshareError', async () => {
+    const ds = createDeshare({ fetch: chunked(ID3, 50), browser: false });
+    const thrown = await ds.fetchMedia(URL_, { sniff: () => { throw new TypeError('boom'); } }).catch((e) => e);
+    expect(thrown).toBeInstanceOf(DeshareError);
+    const junk = await ds.fetchMedia(URL_, { sniff: (() => ({})) as never }).catch((e) => e);
+    expect(junk).toBeInstanceOf(DeshareError);
+  });
+
+  it('a body shorter than sniffBytes still reaches the sink', async () => {
+    const s = recordingSink();
+    await createDeshare({ fetch: chunked(ID3, 3), browser: false }).fetchMedia(URL_, { sink: s.stream, sniffBytes: 4096 });
+    expect(s.bytes()).toEqual(ID3);
+  });
+
+  it('options forwarded from a wrapper (typed FetchMediaOptions) compile and work', async () => {
+    const ds = createDeshare({ fetch: chunked(ID3, 50), browser: false });
+    const wrap = (opts: FetchMediaOptions) => ds.fetchMedia(URL_, opts);
+    const withMaybe = (sink?: WritableStream<Uint8Array>) => ds.fetchMedia(URL_, { sink });
+    expect((await wrap({})).family).toBe('audio');
+    expect((await withMaybe()).family).toBe('audio');
   });
 });

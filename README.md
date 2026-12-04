@@ -45,9 +45,11 @@ The bytes decide: a file is accepted by its magic numbers, and the declared type
 
 ```ts
 // Stream to a WritableStream (an OPFS file, an upload): nothing is held in memory,
-// nothing is written before the head is checked, the sink is aborted on any failure.
-const handle = await (await navigator.storage.getDirectory()).getFileHandle('song', { create: true });
-const { name, type, size } = await ds.fetchMedia(pasted, { sink: await handle.createWritable() }); // no `blob`
+// nothing is written before the head is checked, the sink is aborted (and unlocked) on any failure, with code `sink` when it was the sink that failed.
+const dir = await navigator.storage.getDirectory();
+const handle = await dir.getFileHandle('song', { create: true });
+const { name, type, size } = await ds.fetchMedia(pasted, { sink: await handle.createWritable() }) // no `blob`
+  .catch(async (e) => { await dir.removeEntry('song'); throw e; }); // an aborted sink leaves no bytes, but the empty entry is yours to remove
 
 // A richer sniffer, such as file-type (reads about 4 KB):
 import { fileTypeFromBuffer } from 'file-type';
@@ -58,7 +60,7 @@ await ds.fetchMedia(pasted, {
 });
 ```
 
-Every failure is a `DeshareError` with a `code` (`needs-proxy`, `needs-key`, `not-found`, `refused`, `too-large`, `not-media`, `network`, `unsupported`, `bad-response`) and a message meant for the person who pasted the link. No message carries a key, an `rlkey` or a temporary download token.
+Every failure is a `DeshareError` with a `code` (`needs-proxy`, `needs-key`, `not-found`, `refused`, `too-large`, `not-media`, `network`, `unsupported`, `bad-response`, `sink`) and a message meant for the person who pasted the link. No message carries a key, an `rlkey` or a temporary download token.
 
 ## What the browser can do, and what needs a proxy
 

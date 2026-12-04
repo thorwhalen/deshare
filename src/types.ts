@@ -152,6 +152,8 @@ export type DeshareErrorCode =
   | 'not-found'
   /** The provider refused (rate limit, quota, key restrictions, sign-in needed). */
   | 'refused'
+  /** The `sink` of `fetchMedia` failed (a write was refused, the stream errored). */
+  | 'sink'
   /** More bytes than allowed. */
   | 'too-large'
   /** The bytes are not the kind of media asked for (or are the host's own page). */
