@@ -15,15 +15,17 @@ Method: `curl` with `Origin: https://example-app.test`-style headers against liv
 | Dropbox folder link `www.dropbox.com/scl/fo/…?rlkey=…&dl=1` | `302` to `https://<id>.dl.dropboxusercontent.com/zip_download_get/…`, no `Access-Control-Allow-Origin`. Preflight: `405`. |
 | that redirect target, `Range: bytes=0-0` | `200` (Range ignored), `Content-Type: application/zip`, `Access-Control-Allow-Origin: *`, exposes `Content-Disposition`, `Content-Length`, `Content-Range`, `Accept-Ranges`; `Content-Disposition: attachment; filename="<folder>.zip"`. |
 | host swap `dl.dropboxusercontent.com/scl/fo/…` (folder) | `404` (with `Access-Control-Allow-Origin: *`). |
+| Dropbox file link `www.dropbox.com/scl/fi/…?rlkey=…&dl=1` (2026-12-04, a small public PDF) | `302` to the content host, no `Access-Control-Allow-Origin`. |
+| host swap `dl.dropboxusercontent.com/scl/fi/…?rlkey=…` (file), `Origin` + `Range: bytes=0-0`, with `dl=0` and `dl=1` | `206`, `Access-Control-Allow-Origin: *`, exposes `Content-Disposition`, `Content-Range`, `Accept-Ranges: bytes`; `Content-Disposition: attachment; filename=…`. Preflight (`Access-Control-Request-Headers: range`): `200`, allows `Range`, `max-age 600`. |
 | Drive API `www.googleapis.com/drive/v3/files?q=…` (no key) | `403 PERMISSION_DENIED`, `Access-Control-Allow-Origin` echoing the origin. |
 | Drive API preflight with `Access-Control-Request-Headers: x-goog-api-key` | `200`, allows the header, `max-age 3600`. |
 | `drive.usercontent.google.com/download?id=…`, `drive.google.com/uc?…` | no CORS header seen. |
 
 Consequences, as encoded in the adapters:
 
-- Dropbox file: `play` = the link with `raw=1`; `download` = `dl=1`; `read: proxy`. Folder: `kind: archive` (one zip of the whole folder; its files have no links of their own), `read: proxy`; its name is the zip's `Content-Disposition`, read from the headers only (the request is aborted).
+- Dropbox file (`/scl/fi/`): `play` = the link with `raw=1`; `download` = the link with the host swapped for `dl.dropboxusercontent.com` and `dl=1`; `read: direct`, no proxy (measured 2026-12-04). Legacy `/s/` file links stay `read: proxy` (unmeasured). Folder: `kind: archive` (one zip of the whole folder; its files have no links of their own), `read: proxy`; its name is the zip's `Content-Disposition`, read from the headers only (the request is aborted).
 - Drive file: with a key, `download` is `files/<id>?alt=media` with the key in the `X-Goog-Api-Key` header (`read: key`), and `play` carries `key=` in the URL (a media element cannot send headers; a browser key is public by design). Without a key, `play` is the usercontent download endpoint and `read: proxy`. Folder: `files.list` with `'<id>' in parents`, paged, recursive with a cycle guard.
-- Still to measure: whether `dl.dropboxusercontent.com/scl/fi/…` (the host swap for a *file*) answers `200` with CORS, which would make Dropbox files readable without a proxy; OneDrive's anonymous `shares/u!<b64>` endpoint.
+- Still to measure: OneDrive's anonymous `shares/u!<b64>` endpoint.
 
 ## Existing libraries (npm), with licences
 

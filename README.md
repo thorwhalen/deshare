@@ -12,7 +12,7 @@ import { resolve } from 'deshare';
 const link = resolve('https://www.dropbox.com/scl/fi/a1b2/song.mp3?rlkey=…&dl=0');
 link.kind      // 'file'
 link.play      // '…?rlkey=…&dl=0&raw=1': give it to an <audio> element, no CORS needed
-link.read      // 'proxy': fetch() from a page needs a proxy (Dropbox's redirect has no CORS header)
+link.read      // 'direct' for a Dropbox file; 'proxy' where fetch() from a page needs one (a Dropbox folder's redirect has no CORS header)
 ```
 
 Resolving is pure: it never opens a socket, never throws (a half-typed link is fine), and keeps the link's bearer secrets (`rlkey`) byte for byte. Results are plain, key-free data: credentials are added only when a URL is used, so saving a result never saves a key.
@@ -43,11 +43,12 @@ Every failure is a `DeshareError` with a `code` (`needs-proxy`, `needs-key`, `no
 
 ## What the browser can do, and what needs a proxy
 
-Measured on 2026-11-28 (details and method: [docs/research/share-links-in-the-browser.md](docs/research/share-links-in-the-browser.md)).
+Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-links-in-the-browser.md](docs/research/share-links-in-the-browser.md)).
 
 | Link | Play in a media element | Read with `fetch()` from a page | List |
 |---|---|---|---|
-| Dropbox file (`/scl/fi/`, `/s/`) | yes (`raw=1`) | **proxy**: `www.dropbox.com` answers with a redirect carrying no CORS header | n/a |
+| Dropbox file (`/scl/fi/`) | yes (`raw=1`) | **direct**: deshare reads it from `dl.dropboxusercontent.com`, which allows any origin and `Range` (measured 2026-12-04) | n/a |
+| Dropbox file, legacy `/s/` | yes (`raw=1`) | **proxy**: `www.dropbox.com` answers with a redirect carrying no CORS header (host swap unmeasured) | n/a |
 | Dropbox folder (`/scl/fo/`, `/sh/`) | no (one zip) | **proxy**, same redirect; the zip host itself allows any origin | not yet (needs the zip expanded) |
 | Google Drive file | yes | with a **key**: directly through the Drive API; without: proxy | n/a |
 | Google Drive folder | n/a | n/a | with a **key**, directly (the Drive API answers CORS) |
