@@ -70,7 +70,7 @@ Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-
 |---|---|---|---|
 | Dropbox file (`/scl/fi/`, `/s/`) | yes (`raw=1`) | **direct**: deshare reads it from `dl.dropboxusercontent.com`, which allows any origin and `Range` (measured 2026-12-04, also for legacy `/s/`) | n/a |
 | Dropbox folder (`/scl/fo/`, `/sh/`) | no (one zip) | **proxy**, same redirect; the zip host itself allows any origin | not yet (needs the zip expanded) |
-| iCloud Drive file (`icloud.com/iclouddrive/…`) | yes, after one request that finds the URL | **direct**: Apple's lookup and its download host both allow other pages and `Range` (measured 2026-12-04). The download URL expires after about 15 minutes, so use `play` / `fetchMedia`, which look it up when called | n/a |
+| iCloud Drive file (`icloud.com/iclouddrive/…`) | yes, after one request that finds the URL | **direct**: Apple's lookup and its download host both allow other pages and `Range` (measured 2026-12-04). The download URL expires after about 15 minutes, so `play` / `fetchMedia` look it up each time they are called and no result ever holds it | n/a |
 | iCloud Drive folder | no | refused: Apple lists a shared folder only to a signed-in account | no |
 | Google Drive file | yes | with a **key**: directly through the Drive API; without: proxy | n/a |
 | Google Drive folder | n/a | n/a | with a **key**, directly (the Drive API answers CORS) |

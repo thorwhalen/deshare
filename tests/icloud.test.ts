@@ -28,6 +28,9 @@ describe('iCloud Drive: resolve (pure)', () => {
     expect(resolve(LINK)).toMatchObject({ provider: 'icloud', kind: 'unknown', id: '0abcDEF_ghi-JKLmnopqrstu', name: 'My_Song', read: 'direct' });
     expect(resolve('https://icloud.com/iclouddrive/abc123')).toMatchObject({ provider: 'icloud', name: undefined });
   });
+  it('accepts any letter case and a trailing slash', () => {
+    expect(resolve('https://www.icloud.com/iCloudDrive/abc123/').provider).toBe('icloud');
+  });
   it('leaves other icloud.com pages to the plain URL adapter', () => {
     expect(resolve('https://www.icloud.com/photos/').provider).not.toBe('icloud');
   });
@@ -37,27 +40,43 @@ describe('iCloud Drive: resolve (pure)', () => {
   });
 });
 
-describe('iCloud Drive: asking Apple', () => {
-  it('inspect POSTs a simple (text/plain) request and finds the file, its name and a download URL', async () => {
+describe('iCloud Drive: asking Apple (at the moment of use, never stored)', () => {
+  it('play POSTs a simple (text/plain) request and gives the download URL built from the record', async () => {
     const { fn, calls } = fakeFetch(fileRecord());
-    const r = await createDeshare({ fetch: fn, browser: true }).inspect(LINK);
+    const url = await createDeshare({ fetch: fn, browser: true }).play(LINK);
     expect(calls).toHaveLength(1);
     expect(calls[0]!.init.method).toBe('POST');
     expect(new Headers(calls[0]!.init.headers).get('content-type')).toBe('text/plain');
     expect(JSON.parse(String(calls[0]!.init.body))).toEqual({ shortGUIDs: [{ value: '0abcDEF_ghi-JKLmnopqrstu' }] });
-    expect(r).toMatchObject({ kind: 'file', name: 'Séance.mp3', read: 'direct' });
-    expect(r.download).toBe('https://cvws.icloud-content.com/B/AbCd/S%C3%A9ance.mp3?o=OO&e=1796421389&r=RR&s=SS');
-    expect(r.play).toBe(r.download);
+    expect(url).toBe('https://cvws.icloud-content.com/B/AbCd/S%C3%A9ance.mp3?o=OO&e=1796421389&r=RR&s=SS');
   });
 
-  it('does not double the extension', async () => {
-    const { fn } = fakeFetch(fileRecord('take.MP3', 'mp3'));
-    expect((await createDeshare({ fetch: fn, browser: true }).inspect(LINK)).name).toBe('take.MP3');
+  it('every use asks again: a Resolved never holds the expiring URL', async () => {
+    const { fn, calls } = fakeFetch(fileRecord());
+    const ds = createDeshare({ fetch: fn, browser: true });
+    const r = await ds.inspect(LINK);
+    expect(r.download).toBeUndefined();
+    expect(r.play).toBeUndefined();
+    await ds.play(r);
+    await ds.play(r);
+    await ds.fetchMedia(r);
+    expect(calls.filter((c) => c.url.startsWith('https://ckdatabasews')).length).toBe(3);
   });
 
-  it('play asks Apple, then gives the URL; in a browser with no proxy', async () => {
-    const { fn } = fakeFetch(fileRecord());
-    expect(await createDeshare({ fetch: fn, browser: true }).play(LINK)).toContain('cvws.icloud-content.com/');
+  it('does not double the extension, and reads url-safe base64 names', async () => {
+    const urlSafe = b64('Ünï?>>').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    expect(urlSafe).toMatch(/[-_]/);
+    const rec = fileRecord('take.MP3', 'mp3');
+    expect(await createDeshare({ fetch: fakeFetch(rec).fn }).name('https://www.icloud.com/iclouddrive/abc1')).toBe('take.MP3');
+    const rec2 = fileRecord();
+    (rec2.results[0]!.rootRecord.fields.encryptedBasename as { value: string }).value = urlSafe;
+    (rec2.results[0]!.rootRecord.fields.extension as { value: string }).value = '';
+    expect(await createDeshare({ fetch: fakeFetch(rec2).fn }).name('https://www.icloud.com/iclouddrive/abc1')).toBe('Ünï?>>');
+  });
+
+  it('a name that is a dot segment cannot alter the download path', async () => {
+    const rec = fileRecord('..', '');
+    expect(await createDeshare({ fetch: fakeFetch(rec).fn }).play(LINK)).toContain('/B/AbCd/download?');
   });
 
   it('fetchMedia reads the content host directly (no proxy) and names the file from the record', async () => {
@@ -67,30 +86,44 @@ describe('iCloud Drive: asking Apple', () => {
     expect(calls.map((c) => new URL(c.url).hostname)).toEqual(['ckdatabasews.icloud.com', 'cvws.icloud-content.com']);
   });
 
-  it('name uses the fragment hint without a request, else asks', async () => {
-    const a = fakeFetch(fileRecord());
-    expect(await createDeshare({ fetch: a.fn }).name(LINK)).toBe('My_Song');
-    expect(a.calls).toHaveLength(0);
-    const b = fakeFetch(fileRecord());
-    expect(await createDeshare({ fetch: b.fn }).name('https://www.icloud.com/iclouddrive/abc123')).toBe('Séance.mp3');
+  it('name asks Apple for the real name; the lossy fragment is only the fallback when Apple cannot be reached', async () => {
+    expect(await createDeshare({ fetch: fakeFetch(fileRecord()).fn }).name(LINK)).toBe('Séance.mp3');
+    const offline = (async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch;
+    expect(await createDeshare({ fetch: offline }).name(LINK)).toBe('My_Song');
+    expect((await createDeshare({ fetch: offline }).name('https://www.icloud.com/iclouddrive/abc1').catch((e) => e)).code).toBe('network');
   });
 
-  it('a folder is refused with the reason', async () => {
-    const { fn } = fakeFetch(folderRecord);
-    const ds = createDeshare({ fetch: fn });
-    expect(await ds.inspect(LINK)).toMatchObject({ kind: 'folder', read: 'none' });
-    const err = await ds.fetchMedia(LINK).catch((e) => e);
+  it('a folder (record type structure) is refused with the reason; any other record without a file says so honestly', async () => {
+    const err = await createDeshare({ fetch: fakeFetch(folderRecord).fn }).fetchMedia(LINK).catch((e) => e);
     expect(err).toBeInstanceOf(DeshareError);
     expect(err.code).toBe('unsupported');
     expect(err.message).toMatch(/signed-in/);
+    const other = await createDeshare({ fetch: fakeFetch({ results: [{ rootRecord: { recordType: 'content', fields: {} } }] }).fn }).fetchMedia(LINK).catch((e) => e);
+    expect(other.code).toBe('unsupported');
+    expect(other.message).not.toMatch(/folder/);
   });
 
-  it('an unshared or unknown link is not-found; one that needs a login is refused; no secret in messages', async () => {
-    const nf = await createDeshare({ fetch: fakeFetch({ results: [{ serverErrorCode: 'NOT_FOUND', reason: 'Cannot resolve shortGUID' }] }).fn }).fetchMedia(LINK).catch((e) => e);
-    expect(nf.code).toBe('not-found');
-    const login = await createDeshare({ fetch: fakeFetch({ results: [{ requireAppleLogin: true }] }).fn }).fetchMedia(LINK).catch((e) => e);
-    expect(login.code).toBe('refused');
-    for (const e of [nf, login]) expect(e.message).not.toContain('0abcDEF');
+  it('Apple\'s answers map to codes, and its wording (which can echo the share id) is never copied', async () => {
+    const code = async (body: unknown) => (await createDeshare({ fetch: fakeFetch(body).fn }).fetchMedia(LINK).catch((e) => e)) as DeshareError;
+    const cases: [unknown, string][] = [
+      [{ results: [{ serverErrorCode: 'NOT_FOUND', reason: 'Cannot resolve shortGUID 0abcDEF' }] }, 'not-found'],
+      [{ results: [{ requireAppleLogin: true }] }, 'refused'],
+      [{ results: [{ serverErrorCode: 'ACCESS_DENIED', reason: 'denied 0abcDEF' }] }, 'refused'],
+      [{ results: [{ serverErrorCode: 'THROTTLED' }] }, 'refused'],
+      [{ results: [] }, 'bad-response'],
+      [{ nonsense: true }, 'bad-response'],
+    ];
+    for (const [body, want] of cases) {
+      const e = await code(body);
+      expect(e.code).toBe(want);
+      expect(e.message).not.toContain('0abcDEF');
+    }
+  });
+
+  it('an HTTP error from Apple: 429 is refused, others bad-response', async () => {
+    const status = (n: number) => (async () => new Response('', { status: n })) as unknown as typeof fetch;
+    expect((await createDeshare({ fetch: status(429) }).fetchMedia(LINK).catch((e) => e)).code).toBe('refused');
+    expect((await createDeshare({ fetch: status(500) }).fetchMedia(LINK).catch((e) => e)).code).toBe('bad-response');
   });
 
   it('a failed lookup is a DeshareError, never a raw TypeError', async () => {
