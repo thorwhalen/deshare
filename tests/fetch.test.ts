@@ -31,24 +31,37 @@ describe('fetchMedia', () => {
 
   it('in a browser, a Dropbox link without a proxy fails with needs-proxy, before any request', async () => {
     const { fn, calls } = fakeFetch({});
-    const err = await createDeshare({ fetch: fn, browser: true }).fetchMedia('https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=0').catch((e) => e);
+    const err = await createDeshare({ fetch: fn, browser: true }).fetchMedia('https://www.dropbox.com/s/a/x.mp3?rlkey=S&dl=0').catch((e) => e);
     expect(err).toBeInstanceOf(DeshareError);
     expect(err.code).toBe('needs-proxy');
     expect(err.message).not.toContain('rlkey=S');
     expect(calls).toHaveLength(0);
   });
 
-  it('in a browser, a Dropbox link goes through the proxy', async () => {
+  it('in a browser, a Dropbox file link is read directly from the content host, no proxy', async () => {
+    const { fn, calls } = fakeFetch({ 'https://dl.dropboxusercontent.com/': bytes(ID3) });
+    const got = await createDeshare({ fetch: fn, browser: true }).fetchMedia('https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=0');
+    expect(got.name).toBe('x.mp3');
+    expect(calls[0]!.url).toBe('https://dl.dropboxusercontent.com/scl/fi/a/x.mp3?rlkey=S&dl=1');
+  });
+
+  it('in Node, a Dropbox file link is also read from the content host', async () => {
+    const { fn, calls } = fakeFetch({ 'https://dl.dropboxusercontent.com/': bytes(ID3) });
+    await createDeshare({ fetch: fn, browser: false }).fetchMedia('https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=0');
+    expect(calls[0]!.url).toBe('https://dl.dropboxusercontent.com/scl/fi/a/x.mp3?rlkey=S&dl=1');
+  });
+
+  it('in a browser, a legacy Dropbox /s/ link goes through the proxy', async () => {
     const { fn, calls } = fakeFetch({ '/api/fetch?url=': bytes(ID3) });
     const ds = createDeshare({ fetch: fn, browser: true, proxy: proxyVia('/api/fetch') });
-    const got = await ds.fetchMedia('https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=0');
+    const got = await ds.fetchMedia('https://www.dropbox.com/s/a/x.mp3?rlkey=S&dl=0');
     expect(got.name).toBe('x.mp3');
-    expect(decodeURIComponent(calls[0]!.url)).toBe('/api/fetch?url=https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=1');
+    expect(decodeURIComponent(calls[0]!.url)).toBe('/api/fetch?url=https://www.dropbox.com/s/a/x.mp3?rlkey=S&dl=1');
   });
 
   it('in Node (no CORS), a Dropbox link is read directly', async () => {
     const { fn, calls } = fakeFetch({ 'https://www.dropbox.com/': bytes(ID3) });
-    await createDeshare({ fetch: fn, browser: false }).fetchMedia('https://www.dropbox.com/scl/fi/a/x.mp3?rlkey=S&dl=0');
+    await createDeshare({ fetch: fn, browser: false }).fetchMedia('https://www.dropbox.com/s/a/x.mp3?rlkey=S&dl=0');
     expect(calls[0]!.url).toContain('dl=1');
   });
 

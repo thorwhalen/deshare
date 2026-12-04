@@ -12,9 +12,14 @@ describe('resolve: Dropbox', () => {
   });
   it('a file link plays with raw=1 and downloads with dl=1, named from its path', () => {
     const r = resolve('https://www.dropbox.com/scl/fi/a1b2/My%20Song.mp3?rlkey=zz&dl=0');
-    expect(r).toMatchObject({ kind: 'file', name: 'My Song.mp3', read: 'proxy' });
+    expect(r).toMatchObject({ kind: 'file', name: 'My Song.mp3', read: 'direct' });
     expect(r.play).toBe('https://www.dropbox.com/scl/fi/a1b2/My%20Song.mp3?rlkey=zz&dl=0&raw=1');
-    expect(r.download).toBe('https://www.dropbox.com/scl/fi/a1b2/My%20Song.mp3?rlkey=zz&dl=1');
+    expect(r.download).toBe('https://dl.dropboxusercontent.com/scl/fi/a1b2/My%20Song.mp3?rlkey=zz&dl=1');
+  });
+  it('the content-host download drops port, userinfo, fragment and raw from the pasted link', () => {
+    const r = resolve('http://u:p@dropbox.com:8443/scl/fi/a1b2/x.mp3?rlkey=zz&raw=1&dl=0#top');
+    expect(r.read).toBe('direct');
+    expect(r.download).toBe('https://dl.dropboxusercontent.com/scl/fi/a1b2/x.mp3?rlkey=zz&dl=1');
   });
   it('legacy /s/ and /sh/ forms', () => {
     expect(resolve('https://www.dropbox.com/s/a1/data.csv?dl=0').kind).toBe('file');
