@@ -47,8 +47,7 @@ Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-
 
 | Link | Play in a media element | Read with `fetch()` from a page | List |
 |---|---|---|---|
-| Dropbox file (`/scl/fi/`) | yes (`raw=1`) | **direct**: deshare reads it from `dl.dropboxusercontent.com`, which allows any origin and `Range` (measured 2026-12-04) | n/a |
-| Dropbox file, legacy `/s/` | yes (`raw=1`) | **proxy**: `www.dropbox.com` answers with a redirect carrying no CORS header (host swap unmeasured) | n/a |
+| Dropbox file (`/scl/fi/`, `/s/`) | yes (`raw=1`) | **direct**: deshare reads it from `dl.dropboxusercontent.com`, which allows any origin and `Range` (measured 2026-12-04, also for legacy `/s/`) | n/a |
 | Dropbox folder (`/scl/fo/`, `/sh/`) | no (one zip) | **proxy**, same redirect; the zip host itself allows any origin | not yet (needs the zip expanded) |
 | Google Drive file | yes | with a **key**: directly through the Drive API; without: proxy | n/a |
 | Google Drive folder | n/a | n/a | with a **key**, directly (the Drive API answers CORS) |
@@ -56,11 +55,69 @@ Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-
 | OneDrive, SharePoint | recognised, refused (no measured rule yet) | | |
 | Any other URL | yes | directly if its host allows other pages; else the proxy, when one is set | n/a |
 
-A **proxy** is any endpoint that fetches a URL server-side and answers with CORS headers, passing `Range` on. `proxyVia(endpoint)` reads `https://x/y` as `endpoint?url=https%3A%2F%2Fx%2Fy`. The `proxy` option is a transport, `(url, init, fetch) => Promise<Response>`, so other shapes fit too, such as a redirect-only proxy that asks a server only for Dropbox's redirect target and then reads that host (which allows any origin) directly. Without a proxy (the default), a read that needs one fails with `needs-proxy` before any request is made. A key-signed read never goes through the proxy. In Node (the CLI, a server) there is no CORS, so nothing needs a proxy.
+A **proxy** is any endpoint that fetches a URL server-side and answers with CORS headers, passing `Range` on. `proxyVia(endpoint)` reads `https://x/y` as `endpoint?url=https%3A%2F%2Fx%2Fy`. The `proxy` option is a transport, `(url, init, fetch) => Promise<Response>`, so other shapes fit too: `proxyRedirect(endpoint)` is a redirect-only proxy (see below). Without a proxy (the default), a read that needs one fails with `needs-proxy` before any request is made. A key-signed read never goes through the proxy. In Node (the CLI, a server) there is no CORS, so nothing needs a proxy.
 
 **No CORS has a price**: a media element plays a `play` URL in no-cors mode, so Web Audio's `createMediaElementSource` hears silence and a canvas drawing the media is tainted, unless the host answers CORS and the element sets `crossorigin` (the Drive API does; Dropbox's first hop does not).
 
 A **Google browser key** is meant to ship in a page: create one in Google Cloud with the Drive API enabled, restrict it to the Drive API and to your site's address (HTTP referrer). It then reads only files and folders shared "anyone with the link".
+
+## A redirect-only proxy (no bytes through your server)
+
+Dropbox folders (and the legacy `dl.dropbox.com` host) answer a redirect with no CORS header, but the redirect's target on `*.dl.dropboxusercontent.com` allows any origin. `proxy: proxyRedirect('/api/redirect')` asks `GET /api/redirect?url=<share link>` for `{ "location": "https://…" }` and then reads that URL straight from the page (with `Range`, without cookies). The server must allow **only share hosts**, or it is an open redirector; it follows the share host's own redirects (Dropbox may hop within `www.dropbox.com` first) and stops at the first content-host target. The `url` parameter carries the link's `rlkey` and the `location` is a short-lived bearer URL: switch off or redact access logs for this route. A Cloudflare Worker:
+
+```js
+const SHARE = new Set(['www.dropbox.com', 'dropbox.com']);
+const isContent = (u) => u.protocol === 'https:' && !u.port && u.hostname.endsWith('.dropboxusercontent.com');
+export default {
+  async fetch(request) {
+    const cors = { 'access-control-allow-origin': 'https://your.app' }; // your page's origin
+    const refuse = (status, why) => new Response(why, { status, headers: cors });
+    let u; try { u = new URL(new URL(request.url).searchParams.get('url')); } catch { return refuse(400, 'bad url'); }
+    for (let hop = 0; hop < 4; hop++) {
+      if (u.protocol !== 'https:' || u.port || !SHARE.has(u.hostname)) return refuse(403, 'host not allowed');
+      const r = await fetch(u, { redirect: 'manual' });
+      const loc = r.headers.get('location');
+      if (r.status < 300 || r.status > 399 || !loc) return refuse(502, 'no redirect');
+      u = new URL(loc, u);
+      if (isContent(u)) return Response.json({ location: u.href }, { headers: cors });
+    }
+    return refuse(502, 'too many redirects');
+  },
+};
+```
+
+The same in FastAPI:
+
+```python
+from urllib.parse import urljoin, urlparse
+import httpx
+from fastapi import FastAPI, HTTPException
+
+app = FastAPI()  # add CORSMiddleware for your page's origin
+SHARE = {"www.dropbox.com", "dropbox.com"}
+
+def is_content(url: str) -> bool:
+    p = urlparse(url)
+    return p.scheme == "https" and p.port is None and (p.hostname or "").endswith(".dropboxusercontent.com")
+
+@app.get("/api/redirect")
+async def redirect(url: str):
+    async with httpx.AsyncClient(follow_redirects=False) as client:
+        for _ in range(4):
+            p = urlparse(url)
+            if p.scheme != "https" or p.port is not None or p.hostname not in SHARE:
+                raise HTTPException(403, "host not allowed")
+            r = await client.get(url)
+            loc = r.headers.get("location")
+            if not (300 <= r.status_code < 400 and loc):
+                raise HTTPException(502, "no redirect")
+            url = urljoin(url, loc)
+            if is_content(url):
+                return {"location": url}
+    raise HTTPException(502, "too many redirects")
+```
+
+These are sketches to adapt and test on your own deployment (the Dropbox hops were measured on 2026-12-04: a legacy link redirects within `www.dropbox.com`, then to the content host).
 
 ## CLI
 
@@ -85,7 +142,7 @@ The string unions (`kind`, `read`, error `code`, media `family`) are open: new v
 
 ## Design
 
-Four seams, each one option with a working default: `fetch` (the transport), `proxy` (reaching hosts that refuse other pages), `keys` (provider credentials), `adapters` (providers). The roadmap (iCloud, zip folders, podcast pages, a redirect-only proxy) is in the [issues](https://github.com/thorwhalen/deshare/issues). The Python counterpart that inspired it is [graze](https://github.com/thorwhalen/graze)'s `share_links` and `fetch_media`. deshare takes its ideas (a reason for every refusal, folders as archives, secrets kept verbatim) and adds what a browser changes: playing and reading are different permissions.
+Four seams, each one option with a working default: `fetch` (the transport), `proxy` (reaching hosts that refuse other pages), `keys` (provider credentials), `adapters` (providers). The roadmap (iCloud, zip folders, podcast pages, a redirect-only proxy, now `proxyRedirect`) is in the [issues](https://github.com/thorwhalen/deshare/issues). The Python counterpart that inspired it is [graze](https://github.com/thorwhalen/graze)'s `share_links` and `fetch_media`. deshare takes its ideas (a reason for every refusal, folders as archives, secrets kept verbatim) and adds what a browser changes: playing and reading are different permissions.
 
 ## License
 
