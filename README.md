@@ -37,7 +37,7 @@ media.blob, media.name, media.type                               // checked by m
 
 `playUrl(x)` and `fetchMedia(x)` take a pasted link, a resolved one, or a listed entry. `inspect(link)` refines a link the URL alone cannot classify (a Drive `open?id=` link is a file or a folder), and `play(link)` is the async `playUrl` for providers that need a request to find a URL.
 
-The bytes decide: a file is accepted by its magic numbers, and the declared type only settles what the bytes cannot (an audio-or-video container such as WebM or MP4, or bytes with no known signature, which pass on the declaration alone). The whole body is held in memory, so the default ceiling is 512 MB in a browser and 2 GiB elsewhere.
+The bytes decide: a file is accepted by its magic numbers, and the declared type only settles what the bytes cannot (an audio-or-video container such as WebM or MP4, or bytes with no known signature, which pass on the declaration alone). Unless you pass a `sink`, the whole body is held in memory, so the default ceiling is 512 MB in a browser and 2 GiB elsewhere.
 
 ### Large files and richer sniffing
 
