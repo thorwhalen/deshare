@@ -43,6 +43,8 @@ export function lastSegment(url: URL): string | undefined {
 const SHOWN_PARAMS = new Set(['dl', 'raw', 'usp', 'export', 'format', 'output', 'alt', 'supportsAllDrives']);
 /** Path segments shown as they are (route words); any other segment longer than this is shortened. */
 const SHOWN_SEGMENT = 8;
+/** Route words longer than that, shown as they are. */
+const SHOWN_ROUTES = new Set(['iclouddrive']);
 
 /**
  * A URL safe to show in a message: the host, route words of the path (other segments cut to four
@@ -51,7 +53,7 @@ const SHOWN_SEGMENT = 8;
 export function redact(url: string): string {
   try {
     const u = new URL(url);
-    const path = u.pathname.split('/').map((s) => (s.length > SHOWN_SEGMENT ? `${s.slice(0, 4)}…` : s)).join('/');
+    const path = u.pathname.split('/').map((s) => (s.length > SHOWN_SEGMENT && !SHOWN_ROUTES.has(s) ? `${s.slice(0, 4)}…` : s)).join('/');
     const query = [...u.searchParams.keys()].map((k) => (SHOWN_PARAMS.has(k) ? `${k}=${u.searchParams.get(k)}` : `${k}=…`)).join('&');
     return `${u.protocol}//${u.host}${path}${query ? `?${query}` : ''}`;
   } catch {
