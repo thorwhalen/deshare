@@ -13,10 +13,10 @@
 import { createDeshare } from './deshare';
 
 export { createDeshare, DFLT_MAX_BYTES } from './deshare';
-export type { Deshare, DeshareOptions, FetchMediaOptions, FetchedMedia, Target } from './deshare';
+export type { Deshare, DeshareOptions, FetchMediaOptions, FetchedMedia, FetchedToSink, Target } from './deshare';
 export { defaultAdapters, dropbox, gdrive, onedrive, http, driveMediaUrl, DRIVE_API } from './adapters';
 export { proxyVia, proxyRedirect } from './proxy';
-export { sniff } from './sniff';
+export { sniff, sniffedFromMime } from './sniff';
 export type { MediaFamily, Sniffed } from './sniff';
 export { redact } from './urls';
 export { DeshareError } from './types';

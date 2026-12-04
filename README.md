@@ -39,6 +39,25 @@ media.blob, media.name, media.type                               // checked by m
 
 The bytes decide: a file is accepted by its magic numbers, and the declared type only settles what the bytes cannot (an audio-or-video container such as WebM or MP4, or bytes with no known signature, which pass on the declaration alone). The whole body is held in memory, so the default ceiling is 512 MB in a browser and 2 GiB elsewhere.
 
+### Large files and richer sniffing
+
+`fetchMedia` holds the body in memory (`maxBytes` caps it) and sniffs its first 64 bytes with a small built-in table. Two options change that, with no change for callers who do not pass them:
+
+```ts
+// Stream to a WritableStream (an OPFS file, an upload): nothing is held in memory,
+// nothing is written before the head is checked, the sink is aborted on any failure.
+const handle = await (await navigator.storage.getDirectory()).getFileHandle('song', { create: true });
+const { name, type, size } = await ds.fetchMedia(pasted, { sink: await handle.createWritable() }); // no `blob`
+
+// A richer sniffer, such as file-type (reads about 4 KB):
+import { fileTypeFromBuffer } from 'file-type';
+import { sniff, sniffedFromMime } from 'deshare';
+await ds.fetchMedia(pasted, {
+  sniffBytes: 4100,
+  sniff: async (head) => { const t = await fileTypeFromBuffer(head); return t ? sniffedFromMime(t.mime) : sniff(head); },
+});
+```
+
 Every failure is a `DeshareError` with a `code` (`needs-proxy`, `needs-key`, `not-found`, `refused`, `too-large`, `not-media`, `network`, `unsupported`, `bad-response`) and a message meant for the person who pasted the link. No message carries a key, an `rlkey` or a temporary download token.
 
 ## What the browser can do, and what needs a proxy

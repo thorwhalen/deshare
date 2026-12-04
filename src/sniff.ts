@@ -2,7 +2,7 @@
  * What a blob is, from its first bytes (magic numbers): enough to tell audio, video and images from
  * the share host's own HTML page or a zip, which is the check that matters before keeping bytes as
  * media. Deliberately small and dependency-free; `file-type` (MIT) is the richer sniffer to plug in
- * if a caller ever needs hundreds of formats (seam candidate: a `sniff` option on `fetchMedia`).
+ * if a caller ever needs hundreds of formats (it plugs in through the `sniff` option of `fetchMedia`).
  *
  * Containers that hold audio or video alike (WebM/Matroska, MP4 with a generic brand) are reported
  * as `video` with `container: true`: the caller decides with the declared type or what it accepts.
@@ -81,4 +81,12 @@ export function familyOf(type: string): MediaFamily {
   if (t === 'application/pdf') return 'pdf';
   const top = t.split('/')[0];
   return top === 'audio' || top === 'video' || top === 'image' ? top : top === 'text' ? 'text' : 'unknown';
+}
+
+/**
+ * A `Sniffed` from a MIME type: the bridge from a richer sniffer's answer into the `sniff` option of
+ * `fetchMedia` (`file-type` returns `{ ext, mime }`: `sniffedFromMime(t.mime)`).
+ */
+export function sniffedFromMime(type: string): Sniffed {
+  return { family: familyOf(type), type: (type.split(';')[0] ?? '').trim().toLowerCase() };
 }
