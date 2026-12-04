@@ -14,7 +14,7 @@ import { createDeshare } from './deshare';
 
 export { createDeshare, DFLT_MAX_BYTES } from './deshare';
 export type { Deshare, DeshareOptions, FetchMediaOptions, FetchedMedia, FetchedToSink, Target } from './deshare';
-export { defaultAdapters, dropbox, gdrive, onedrive, http, driveMediaUrl, DRIVE_API } from './adapters';
+export { defaultAdapters, dropbox, gdrive, icloud, onedrive, http, driveMediaUrl, DRIVE_API } from './adapters';
 export { proxyVia, proxyRedirect } from './proxy';
 export { sniff, sniffedFromMime } from './sniff';
 export type { MediaFamily, Sniffed } from './sniff';

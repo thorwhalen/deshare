@@ -3,10 +3,11 @@ import type { Adapter } from '../types';
 import { dropbox } from './dropbox';
 import { gdrive } from './gdrive';
 import { http } from './http';
+import { icloud } from './icloud';
 import { onedrive } from './onedrive';
 
-export { dropbox, gdrive, http, onedrive };
+export { dropbox, gdrive, http, icloud, onedrive };
 export { driveMediaUrl, DRIVE_API } from './gdrive';
 
 /** A fresh array each call, so a caller may add to it (`[icloud, ...defaultAdapters()]`). */
-export const defaultAdapters = (): Adapter[] => [dropbox, gdrive, onedrive, http];
+export const defaultAdapters = (): Adapter[] => [dropbox, gdrive, icloud, onedrive, http];
