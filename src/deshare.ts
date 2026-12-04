@@ -13,7 +13,7 @@
  */
 import { defaultAdapters } from './adapters';
 import { filenameOf, isAttachment, request, throwIfAborted } from './http';
-import { familyOf, sniff, type MediaFamily, type Sniffed } from './sniff';
+import { familyOf, sniff as defaultSniff, type MediaFamily, type Sniffed } from './sniff';
 import type { Adapter, AsyncOptions, Context, Entry, Keys, ListOptions, Proxy, Resolved } from './types';
 import { DeshareError } from './types';
 import { parseHttpUrl, redact } from './urls';
@@ -36,7 +36,24 @@ export interface FetchMediaOptions extends AsyncOptions {
   accept?: MediaFamily[] | 'any';
   /** The most bytes to read (default 512 MB in a browser, 2 GiB elsewhere); more is `too-large`, checked before and while reading. */
   maxBytes?: number;
+  /**
+   * What the first bytes say (default: the built-in table, `sniff`). Plug in a richer sniffer, e.g.
+   * `file-type`: `sniff: async (b) => { const t = await fileTypeFromBuffer(b); return t ? sniffedFromMime(t.mime) : sniff(b); }`
+   * with `sniffBytes: 4100`.
+   */
+  sniff?: (head: Uint8Array) => Sniffed | Promise<Sniffed>;
+  /** How many leading bytes `sniff` is given (default 64; the whole body when it is shorter). */
+  sniffBytes?: number;
+  /**
+   * Where the bytes go, instead of memory: a `WritableStream` (an OPFS file, an upload). The first
+   * `sniffBytes` are checked before anything is written; `maxBytes` still applies. The sink is closed
+   * on success and aborted on any failure. With a sink the result has no `blob`.
+   */
+  sink?: WritableStream<Uint8Array>;
 }
+
+/** What `fetchMedia` returns when the bytes went to a `sink`: everything but the `blob`. */
+export type FetchedToSink = Omit<FetchedMedia, 'blob'>;
 
 export interface FetchedMedia {
   blob: Blob;
@@ -67,7 +84,11 @@ export interface Deshare {
   /** A folder's files (a Drive folder today). */
   list(link: Target, opts?: ListOptions): Promise<Entry[]>;
   /** The bytes, checked: at most `maxBytes`, not the host's own page, of an accepted family (by magic numbers). */
-  fetchMedia(target: Target, opts?: FetchMediaOptions): Promise<FetchedMedia>;
+  fetchMedia(target: Target, opts?: FetchMediaOptions & { sink?: undefined }): Promise<FetchedMedia>;
+  /** With a `sink`, the bytes are streamed there and never held in memory. */
+  fetchMedia(target: Target, opts: FetchMediaOptions & { sink: WritableStream<Uint8Array> }): Promise<FetchedToSink>;
+  /** Options not known to carry a sink (forwarded from a wrapper): either result. */
+  fetchMedia(target: Target, opts?: FetchMediaOptions): Promise<FetchedMedia | FetchedToSink>;
 }
 
 /** Default ceilings for `fetchMedia`: the whole body is held in memory, so a page gets the lower one. */
@@ -175,46 +196,78 @@ export function createDeshare({
     return a.list(r, ctx, opts);
   }
 
-  async function fetchMedia(t: Target, { accept = ['audio', 'video'], maxBytes = browser ? DFLT_MAX_BYTES.browser : DFLT_MAX_BYTES.other, signal }: FetchMediaOptions = {}): Promise<FetchedMedia> {
+  async function fetchMedia(t: Target, { accept = ['audio', 'video'], maxBytes = browser ? DFLT_MAX_BYTES.browser : DFLT_MAX_BYTES.other, sniff = defaultSniff, sniffBytes = SNIFF_AT, sink, signal }: FetchMediaOptions = {}): Promise<FetchedMedia | FetchedToSink> {
     if (!(Number.isFinite(maxBytes) && maxBytes > 0)) throw new DeshareError('bad-response', `maxBytes must be a positive number of bytes (got ${String(maxBytes)}).`);
-    let r = toLink(t);
-    const a = adapterFor(r.provider);
-    if (r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
-    if (!r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
-    if (r.kind === 'folder' || r.kind === 'document' || r.read === 'none') throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
-    const provider = r.provider;
-    const res = await read(r, { signal });
-    if (!res.ok) {
-      if (a?.refusal) throw await a.refusal(res);
-      const code = res.status === 404 || res.status === 410 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response';
-      throw new DeshareError(code, `${redact(r.download!)} answered ${res.status}${code === 'refused' ? ' (is it shared with anyone who has the link?)' : ''}.`, { provider, status: res.status });
+    if (!(Number.isInteger(sniffBytes) && sniffBytes > 0)) throw new DeshareError('bad-response', `sniffBytes must be a positive whole number (got ${String(sniffBytes)}).`);
+    if (sink?.locked) throw new DeshareError('unsupported', 'The sink is already locked by another writer.');
+    const writer = sink?.getWriter();
+    try {
+      return await fetchInto(t, writer);
+    } catch (e) {
+      // Whatever failed, even before the first byte, the sink is aborted and unlocked.
+      await writer?.abort(e).catch(() => undefined);
+      try { writer?.releaseLock(); } catch { /* already released */ }
+      throw e;
     }
-    const declared = Number(res.headers.get('content-length') ?? 0);
-    if (declared > maxBytes) throw new DeshareError('too-large', `The file is ${fmtBytes(declared)}; at most ${fmtBytes(maxBytes)} may be fetched.`, { provider });
-    const declaredType = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
-    const link = r;
-    let verdict: { family: MediaFamily; type: string } = { family: 'unknown', type: '' };
-    const check = (head: Uint8Array) => {
-      verdict = decide(sniff(head), declaredType, accept);
-      if (verdict.family === 'html' && (link.downloadEndpoint || (accept !== 'any' && !accept.includes('html'))) && !isAttachment(res.headers)) {
-        throw new DeshareError('not-media', `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
+
+    async function fetchInto(t: Target, writer: WritableStreamDefaultWriter<Uint8Array> | undefined): Promise<FetchedMedia | FetchedToSink> {
+      let r = toLink(t);
+      const a = adapterFor(r.provider);
+      if (r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
+      if (!r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
+      if (r.kind === 'folder' || r.kind === 'document' || r.read === 'none') throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
+      const provider = r.provider;
+      const res = await read(r, { signal });
+      if (!res.ok) {
+        if (a?.refusal) throw await a.refusal(res);
+        const code = res.status === 404 || res.status === 410 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response';
+        throw new DeshareError(code, `${redact(r.download!)} answered ${res.status}${code === 'refused' ? ' (is it shared with anyone who has the link?)' : ''}.`, { provider, status: res.status });
       }
-      if (verdict.family === 'archive' && link.kind === 'archive' && accept !== 'any' && !accept.includes('archive')) {
-        throw new DeshareError('not-media', 'This is a folder link: it downloads as a zip of the whole folder, not one media file.', { provider });
-      }
-      if (accept !== 'any' && !accept.includes(verdict.family)) {
-        const what = verdict.family === 'unknown' ? 'not a recognised media file' : verdict.family === 'html' ? 'a web page' : `a${'aeiou'.includes(String(verdict.family)[0] ?? '') ? 'n' : ''} ${verdict.family} file`;
-        throw new DeshareError('not-media', `This is ${what}, not ${accept.join(' or ')}.`, { provider });
-      }
-    };
-    const blob = await readCapped(res, maxBytes, provider, check);
-    const type = verdict.type || declaredType || 'application/octet-stream';
-    let fileName = filenameOf(res.headers) || r.name || '';
-    if (!fileName && a?.name && r.id) fileName = await a.name(r, ctx, { signal }).catch(() => '');
-    return { blob: blob.type === type ? blob : new Blob([blob], { type }), name: cleanFilename(fileName || 'download'), type, family: verdict.family, size: blob.size, link: r };
+      const declared = Number(res.headers.get('content-length') ?? 0);
+      if (declared > maxBytes) throw new DeshareError('too-large', `The file is ${fmtBytes(declared)}; at most ${fmtBytes(maxBytes)} may be fetched.`, { provider });
+      const declaredType = (res.headers.get('content-type') ?? '').split(';')[0]!.trim();
+      const link = r;
+      const sniffed = async (head: Uint8Array): Promise<Sniffed> => {
+        const s = await (async () => sniff(head))().catch((e: unknown) => {
+          throw new DeshareError('bad-response', 'The custom sniffer failed.', { provider, cause: e });
+        });
+        if (typeof s?.family !== 'string' || typeof s?.type !== 'string') throw new DeshareError('bad-response', 'The custom sniffer must return { family, type }.', { provider });
+        return s;
+      };
+      let verdict: { family: MediaFamily; type: string } = { family: 'unknown', type: '' };
+      const check = async (head: Uint8Array) => {
+        verdict = decide(await sniffed(head), declaredType, accept);
+        if (verdict.family === 'html' && (link.downloadEndpoint || (accept !== 'any' && !accept.includes('html'))) && !isAttachment(res.headers)) {
+          throw new DeshareError('not-media', `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
+        }
+        if (verdict.family === 'archive' && link.kind === 'archive' && accept !== 'any' && !accept.includes('archive')) {
+          throw new DeshareError('not-media', 'This is a folder link: it downloads as a zip of the whole folder, not one media file.', { provider });
+        }
+        if (accept !== 'any' && !accept.includes(verdict.family)) {
+          const what = verdict.family === 'unknown' ? 'not a recognised media file' : verdict.family === 'html' ? 'a web page' : `a${'aeiou'.includes(String(verdict.family)[0] ?? '') ? 'n' : ''} ${verdict.family} file`;
+          throw new DeshareError('not-media', `This is ${what}, not ${accept.join(' or ')}.`, { provider });
+        }
+      };
+      const chunks: Uint8Array[] = [];
+      const toSink = async (c: Uint8Array) => {
+        try {
+          await writer!.ready;
+          void writer!.write(c).catch(() => undefined); // a failed write surfaces at the next `ready` or at `close`
+        } catch (e) {
+          throw new DeshareError('sink', 'The sink refused the bytes.', { provider, cause: e });
+        }
+      };
+      const size = await pump(res, { maxBytes, provider, headBytes: sniffBytes, check, signal, emit: writer ? toSink : (c) => void chunks.push(c) });
+      if (writer) await writer.close().catch((e: unknown) => { throw new DeshareError('sink', 'The sink failed while closing.', { provider, cause: e }); });
+      const type = verdict.type || declaredType || 'application/octet-stream';
+      let fileName = filenameOf(res.headers) || r.name || '';
+      if (!fileName && a?.name && r.id) fileName = await a.name(r, ctx, { signal }).catch(() => '');
+      const rest = { name: cleanFilename(fileName || 'download'), type, family: verdict.family, size, link: r };
+      return writer ? rest : { blob: new Blob(chunks as BlobPart[], { type }), ...rest };
+    }
   }
 
-  return { resolve, inspect, playUrl, play, name, list, fetchMedia };
+  return { resolve, inspect, playUrl, play, name, list, fetchMedia: fetchMedia as Deshare['fetchMedia'] };
 }
 
 /**
@@ -233,47 +286,58 @@ function decide(s: Sniffed, declaredType: string, accept: MediaFamily[] | 'any')
   return { family: s.family, type: s.type };
 }
 
-/** Read a body into a Blob: `check` sees the first bytes before the rest is read, and the read stops past `maxBytes`. */
-async function readCapped(res: Response, maxBytes: number, provider: string, check: (head: Uint8Array) => void): Promise<Blob> {
-  const type = res.headers.get('content-type') ?? '';
-  if (!res.body) {
-    const blob = await res.blob();
-    if (blob.size > maxBytes) throw new DeshareError('too-large', `The file is more than ${fmtBytes(maxBytes)}, the most that may be fetched.`, { provider });
-    check(new Uint8Array(await blob.slice(0, SNIFF_AT).arrayBuffer()));
-    return blob;
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
+/**
+ * Read a body in chunks: `check` sees the first `headBytes` (all of them, when the body is shorter) before
+ * any chunk is handed to `emit`, so a page or the wrong kind of file is refused before anything is kept
+ * or written; the read stops past `maxBytes`. Returns the byte count.
+ */
+async function pump(
+  res: Response,
+  { maxBytes, provider, headBytes, check, emit, signal }: { maxBytes: number; provider: string; headBytes: number; signal?: AbortSignal; check: (head: Uint8Array) => void | Promise<void>; emit: (chunk: Uint8Array) => void | Promise<void> },
+): Promise<number> {
+  const body = res.body ?? new ReadableStream<Uint8Array>({ start: async (c) => { c.enqueue(new Uint8Array(await res.arrayBuffer())); c.close(); } });
+  const reader = body.getReader();
+  let held: Uint8Array[] = [];
   let got = 0;
   let checked = false;
   const head = () => {
-    const out = new Uint8Array(Math.min(got, SNIFF_AT));
+    const out = new Uint8Array(Math.min(got, headBytes));
     let at = 0;
-    for (const c of chunks) {
+    for (const c of held) {
       if (at >= out.length) break;
       out.set(c.subarray(0, out.length - at), at);
       at += Math.min(c.length, out.length - at);
     }
     return out;
   };
+  // A stalled sink or sniffer must not outlive the caller's abort.
+  const abortable = <T>(p: void | Promise<T>): Promise<T | void> =>
+    !signal ? Promise.resolve(p) : Promise.race([p, new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener('abort', () => reject(signal.reason), { once: true }); })]);
+  const release = async () => {
+    await abortable(check(head()));
+    checked = true;
+    for (const c of held) await abortable(emit(c));
+    held = [];
+  };
+  const tooLarge = () => new DeshareError('too-large', `The file is more than ${fmtBytes(maxBytes)}, the most that may be fetched.`, { provider });
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       got += value.byteLength;
-      if (got > maxBytes) throw new DeshareError('too-large', `The file is more than ${fmtBytes(maxBytes)}, the most that may be fetched.`, { provider });
-      chunks.push(value);
-      if (!checked && got >= SNIFF_AT) {
-        checked = true;
-        check(head()); // refuse a page or the wrong kind of file before reading the rest
+      if (got > maxBytes) throw tooLarge();
+      if (checked) await abortable(emit(value));
+      else {
+        held.push(value);
+        if (got >= headBytes) await release();
       }
     }
-    if (!checked) check(head());
+    if (!checked) await release();
   } catch (e) {
     await reader.cancel().catch(() => undefined);
     throw e;
   }
-  return new Blob(chunks as BlobPart[], { type });
+  return got;
 }
 
 /** A file name safe to keep: no path, no control characters, at most 255 characters. */
