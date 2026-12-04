@@ -95,8 +95,8 @@ export interface Keys {
 
 /**
  * How to reach a URL whose host refuses other pages: a transport, given the instance's own `fetch`.
- * `proxyVia(endpoint)` builds the common one; a redirect-only proxy (ask a server for the Location,
- * then read the target directly) is another function of the same shape.
+ * `proxyVia(endpoint)` builds the common one; `proxyRedirect(endpoint)` is a redirect-only one (ask a
+ * server for the Location, then read the target directly), another function of the same shape.
  */
 export type Proxy = (url: string, init: RequestInit, fetchFn: typeof fetch) => Promise<Response>;
 

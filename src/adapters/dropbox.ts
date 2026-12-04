@@ -3,15 +3,15 @@
  * plus the direct hosts (`dl.dropbox.com`, `*.dl.dropboxusercontent.com`).
  *
  * Measured 2026-11-28 (see docs/research/share-links-in-the-browser.md):
- * - for folders and legacy `/s/` links, `www.dropbox.com/...?dl=1` answers `302` with **no** `Access-Control-Allow-Origin`, so `fetch()`
+ * - for folders, `www.dropbox.com/...?dl=1` answers `302` with **no** `Access-Control-Allow-Origin`, so `fetch()`
  *   from a page fails at the first hop: reading needs a proxy (`read: 'proxy'`).
  * - The redirect's target on `*.dl.dropboxusercontent.com` allows any origin and exposes
  *   `Content-Disposition`; a folder's answer is a zip of the whole folder, and ignores `Range`.
  * - A media element follows the redirect without CORS, so a file link with `raw=1` plays.
- * - Measured 2026-12-04: for a *file* link (`/scl/fi/`), swapping the host for `dl.dropboxusercontent.com`
+ * - Measured 2026-12-04: for a *file* link (`/scl/fi/`, and the legacy `/s/`, which Dropbox redirects to it), swapping the host for `dl.dropboxusercontent.com`
  *   (same path and query) answers `200`/`206` directly with `Access-Control-Allow-Origin: *`, `Range`
  *   support and an exposed `Content-Disposition`, and its preflight allows `Range`. So a file link
- *   is `read: 'direct'` with no proxy. (Folder links and legacy `/s/` links are not covered: `/s/` is unmeasured.)
+ *   is `read: 'direct'` with no proxy. (Folder links are not covered: the swap answers `404`.)
  *
  * Every query parameter but `dl`/`raw` is kept byte for byte: `rlkey` is the link's bearer secret.
  */
@@ -48,7 +48,7 @@ function resolveDropbox(url: URL, { input }: { input: string }): Resolved | unde
   }
   if (!DROPBOX_HOSTS.includes(host)) return undefined;
   const path = url.pathname;
-  if (path.startsWith('/scl/fi/')) {
+  if (FILE_PATHS.some((p) => path.startsWith(p))) {
     // The content host serves the same path directly and allows any origin (measured 2026-12-04).
     // Built explicitly: a port, userinfo, scheme or fragment of the pasted link must not carry over.
     const swapped = new URL(`https://dl.dropboxusercontent.com${url.pathname}${url.search}`);
@@ -58,13 +58,6 @@ function resolveDropbox(url: URL, { input }: { input: string }): Resolved | unde
       input, provider: 'dropbox', kind: 'file', name: lastSegment(url),
       play: setQueryParam(href, 'raw', '1'), download: setQueryParam(swapped.href, 'dl', '1'),
       read: 'direct', downloadEndpoint: true,
-    };
-  }
-  if (FILE_PATHS.some((p) => path.startsWith(p))) {
-    return {
-      input, provider: 'dropbox', kind: 'file', name: lastSegment(url),
-      play: setQueryParam(href, 'raw', '1'), download: setQueryParam(href, 'dl', '1'),
-      read: 'proxy', downloadEndpoint: true, reason: NEEDS_PROXY,
     };
   }
   if (FOLDER_PATHS.some((p) => path.startsWith(p))) {

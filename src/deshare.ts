@@ -21,7 +21,7 @@ import { parseHttpUrl, redact } from './urls';
 export interface DeshareOptions {
   /** The transport (default `globalThis.fetch`). Tests pass recorded answers; a server passes its own. */
   fetch?: typeof fetch;
-  /** Reach a host that refuses other pages (default: none, and such a read says `needs-proxy`). See `proxyVia`. */
+  /** Reach a host that refuses other pages (default: none, and such a read says `needs-proxy`). See `proxyVia` and `proxyRedirect`. */
   proxy?: Proxy;
   /** Provider credentials (`{ google }`: a browser key restricted to your site and the Drive API). */
   keys?: Keys;
@@ -73,16 +73,6 @@ export interface Deshare {
 /** Default ceilings for `fetchMedia`: the whole body is held in memory, so a page gets the lower one. */
 export const DFLT_MAX_BYTES = { browser: 512 * 1024 ** 2, other: 2 * 1024 ** 3 } as const;
 const SNIFF_AT = 64;
-
-/**
- * A proxy that takes the upstream URL as a query parameter: `proxyVia('/api/fetch')` reads `https://x/y`
- * as `/api/fetch?url=https%3A%2F%2Fx%2Fy`. The proxy must pass `Range` on and answer with CORS headers;
- * the README says which hosts need one.
- */
-export function proxyVia(endpoint: string, { param = 'url' }: { param?: string } = {}): Proxy {
-  const sep = endpoint.includes('?') ? '&' : '?';
-  return (url, init, fetchFn) => fetchFn(`${endpoint}${sep}${encodeURIComponent(param)}=${encodeURIComponent(url)}`, init);
-}
 
 /** Whether this runtime enforces CORS: a page, or a web, shared or service worker. */
 function inBrowser(): boolean {

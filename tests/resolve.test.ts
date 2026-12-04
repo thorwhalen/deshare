@@ -22,7 +22,7 @@ describe('resolve: Dropbox', () => {
     expect(r.download).toBe('https://dl.dropboxusercontent.com/scl/fi/a1b2/x.mp3?rlkey=zz&dl=1');
   });
   it('legacy /s/ and /sh/ forms', () => {
-    expect(resolve('https://www.dropbox.com/s/a1/data.csv?dl=0').kind).toBe('file');
+    expect(resolve('https://www.dropbox.com/s/a1/data.csv?dl=0')).toMatchObject({ kind: 'file', read: 'direct', download: 'https://dl.dropboxusercontent.com/s/a1/data.csv?dl=1' });
     expect(resolve('https://www.dropbox.com/sh/a1/b2?dl=0').kind).toBe('archive');
   });
   it('the content host passes through, readable directly', () => {
