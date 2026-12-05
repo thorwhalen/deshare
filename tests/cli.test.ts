@@ -13,7 +13,7 @@ describe.skipIf(!existsSync(CLI))('cli', () => {
   it('a failure is JSON with a code, exit 1', () => {
     let out = '';
     try {
-      execFileSync('node', [CLI, 'list', 'https://example.com/a.mp3'], { encoding: 'utf8' });
+      execFileSync('node', [CLI, 'list', 'not a link'], { encoding: 'utf8' });
     } catch (e) {
       out = (e as { stdout: string }).stdout;
     }
