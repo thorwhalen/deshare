@@ -20,6 +20,8 @@ export { sniff, sniffedFromMime } from './sniff';
 export type { MediaFamily, Sniffed } from './sniff';
 export { memoryArchiveStore } from './zip';
 export type { ArchiveStore, Member } from './zip';
+export { parseFeed, parseOembed, discoverLinks } from './feed';
+export type { Embed, Enclosure, Feed, FeedItem } from './feed';
 export { redact } from './urls';
 export { DeshareError } from './types';
 export type { Adapter, AsyncOptions, Context, DeshareErrorCode, Entry, Keys, LinkKind, ListOptions, Proxy, ReadAccess, Resolved, Use } from './types';

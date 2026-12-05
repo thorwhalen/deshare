@@ -39,6 +39,10 @@ media.blob, media.name, media.type                               // checked by m
 
 The bytes decide: a file is accepted by its magic numbers, and the declared type only settles what the bytes cannot (an audio-or-video container such as WebM or MP4, or bytes with no known signature, which pass on the declaration alone). Unless you pass a `sink`, the whole body is held in memory, so the default ceiling is 512 MB in a browser and 2 GiB elsewhere.
 
+### Feeds and oEmbed
+
+A plain address is known by its content, so `await ds.inspect(url)` reads it (through the proxy in a page: most feeds refuse CORS) and says what it is: `kind: 'feed'` for an RSS or Atom feed, or a page that advertises one; `kind: 'embed'` with `embed.iframeSrc` for an oEmbed player (show it in a sandboxed iframe, never inject `embed.html`); a plain file for an oEmbed photo. `await ds.list(feedUrl)` yields the feed's enclosures as entries (`play`, `download`, `type`, `size`, `modified`), which `playUrl` and `fetchMedia` take like any other. An address that is none of these comes back unchanged, and a media body is never read for this.
+
 ### Large files and richer sniffing
 
 `fetchMedia` holds the body in memory (`maxBytes` caps it) and sniffs its first 64 bytes with a small built-in table. Two options change that, with no change for callers who do not pass them:
