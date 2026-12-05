@@ -59,8 +59,8 @@ describe('list (Google Drive)', () => {
     expect(await createDeshare({ fetch, keys: { google: 'K' } }).name(FOLDER)).toBe('Field recordings');
   });
 
-  it('a plain file link is not a folder: unsupported, and no request', async () => {
-    const err = await createDeshare({ fetch: (() => { throw new Error('no request expected'); }) as typeof fetch }).list('https://example.com/a.mp3').catch((e) => e);
+  it('a plain media file is not a folder: unsupported', async () => {
+    const err = await createDeshare({ fetch: (async () => new Response('x', { headers: { 'content-type': 'audio/mpeg' } })) as typeof fetch }).list('https://example.com/a.mp3').catch((e) => e);
     expect(err.code).toBe('unsupported');
   });
 });

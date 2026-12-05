@@ -24,7 +24,7 @@ const r = ds.resolve(pasted);   // pure: validate a form field as the user types
 
 ## The four answers to read off a result
 
-- `kind`: `file`, `archive` (a Dropbox folder: one zip; `list` expands it), `folder` (Drive: list it), `document` (Google Docs: needs an export link), `unknown` (`await ds.inspect(x)` asks the provider).
+- `kind`: `file`, `archive` (a Dropbox folder: one zip; `list` expands it), `folder` (Drive: list it), `document` (Google Docs: needs an export link), `feed` and `embed` (found only by `await ds.inspect(url)` on a plain address: `list` a feed for its enclosures; show an embed's `embed.iframeSrc` in a sandboxed iframe, never `embed.html`), `unknown` (`await ds.inspect(x)` asks the provider).
 - `play`: load it through `ds.playUrl(x)` (which adds a Drive key at use: results never hold keys). No CORS needed, so this works even where `read` is `proxy`.
 - `read`: what `fetch()` of `download` needs from a page: `direct`, `proxy` (Dropbox, Drive without a key), `key` (Drive API), `none`.
 - `reason`: the sentence to show the user whenever something is missing.

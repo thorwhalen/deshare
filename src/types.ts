@@ -24,6 +24,10 @@ export type LinkKind =
   | 'file'
   /** One blob that is a zip of many files (a Dropbox folder link downloads this way). */
   | 'archive'
+  /** An RSS or Atom feed (or a page that advertises one): `list` yields the files its items carry. Found by `inspect`. */
+  | 'feed'
+  /** An oEmbed player (`Resolved.embed`): something to show in a sandboxed iframe, with no file behind it. Found by `inspect`. */
+  | 'embed'
   /** A folder the provider lists only through its API (Google Drive). */
   | 'folder'
   /** A provider document with no file behind it until an export format is chosen (Google Docs). */
@@ -41,6 +45,8 @@ export type LinkKind =
  * - `none`: there is nothing to read (see `reason`).
  */
 export type ReadAccess = 'direct' | 'proxy' | 'key' | 'none' | (string & {});
+
+import type { Embed } from './feed';
 
 /** What a link resolves to. Pure, key-free data: resolving never opens a socket. */
 export interface Resolved {
@@ -60,6 +66,8 @@ export interface Resolved {
   /** A URL whose body is the content, for `fetch()`. Use it through `fetchMedia`. */
   download?: string;
   read: ReadAccess;
+  /** An oEmbed answer (`kind: 'embed'`, or a `photo`'s `kind: 'file'`); `html` in it is untrusted markup, use `iframeSrc` in a sandboxed iframe. */
+  embed?: Embed;
   /**
    * `download` is a provider's raw-download endpoint, not a page it serves on purpose: an HTML body
    * there is the host's own page (sign-in, preview, virus scan), never the content.

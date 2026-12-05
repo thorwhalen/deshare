@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest';
+import { createDeshare, discoverLinks, parseFeed, parseOembed, proxyVia } from '../src';
+import { enclosureName } from '../src/feed';
+
+const RSS = `<?xml version="1.0"?><rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel><title>Field &amp; Stream</title>
+<item><title><![CDATA[Ep 1: "Dawn"]]></title><link>https://ex.test/1</link><pubDate>Tue, 01 Dec 2026 10:00:00 GMT</pubDate><enclosure url="https://cdn.test/a/ep1.mp3?x=1" length="1234" type="audio/mpeg"/></item>
+<item><title>Ep 2</title><enclosure url="https://cdn.test/b/ep1.mp3" type="audio/mpeg"/><media:content url="https://cdn.test/b/ep2.ogg" type="audio/ogg"/></item>
+<item><title>No file</title></item></channel></rss>`;
+const ATOM = `<feed xmlns="http://www.w3.org/2005/Atom"><title>Atom pod</title><entry><title>One</title><link rel="alternate" href="/one"/><link rel="enclosure" type="audio/mpeg" length="9" href="/f/one.mp3"/><published>2026-12-01T00:00:00Z</published></entry></feed>`;
+const PAGE = `<!doctype html><html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"><link rel='alternate' type='application/json+oembed' href='/oembed?u=1'></head><body>hi</body></html>`;
+const OEMBED = { version: '1.0', type: 'video', title: 'A talk', author_name: 'X', provider_name: 'Tube', html: '<iframe width="560" src="https://tube.test/embed/abc" allowfullscreen></iframe>', thumbnail_url: '/t.jpg', width: 560, height: 315 };
+
+const reply = (body: string, type: string, status = 200) => () => new Response(body, { status, headers: { 'content-type': type } });
+function site(table: Record<string, () => Response>) {
+  const calls: string[] = [];
+  const fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input);
+    calls.push(url);
+    const f = table[url];
+    if (!f) return new Response('nope', { status: 404 });
+    return f();
+  }) as typeof globalThis.fetch;
+  return { calls, ds: createDeshare({ fetch, browser: false }) };
+}
+
+describe('parseFeed', () => {
+  it('RSS: enclosures (incl. media:content), CDATA, entities, dates; items without a file are kept empty', () => {
+    const f = parseFeed(RSS, 'https://ex.test/feed')!;
+    expect(f.title).toBe('Field & Stream');
+    expect(f.items.map((i) => i.title)).toEqual(['Ep 1: "Dawn"', 'Ep 2', 'No file']);
+    expect(f.items[0]).toMatchObject({ link: 'https://ex.test/1', published: '2026-12-01T10:00:00.000Z', enclosures: [{ url: 'https://cdn.test/a/ep1.mp3?x=1', type: 'audio/mpeg', length: 1234 }] });
+    expect(f.items[1]!.enclosures.map((e) => e.url)).toEqual(['https://cdn.test/b/ep1.mp3', 'https://cdn.test/b/ep2.ogg']);
+    expect(f.items[2]!.enclosures).toEqual([]);
+  });
+  it('Atom: relative enclosure links resolve against the base', () => {
+    const f = parseFeed(ATOM, 'https://ex.test/atom')!;
+    expect(f.title).toBe('Atom pod');
+    expect(f.items[0]).toMatchObject({ link: 'https://ex.test/one', published: '2026-12-01T00:00:00.000Z', enclosures: [{ url: 'https://ex.test/f/one.mp3', length: 9 }] });
+  });
+  it('not a feed: undefined; hostile enclosure schemes are dropped; never throws', () => {
+    expect(parseFeed('<html><body>x</body></html>')).toBeUndefined();
+    expect(parseFeed('')).toBeUndefined();
+    const f = parseFeed('<rss><channel><item><enclosure url="javascript:alert(1)"/><enclosure url="file:///etc/passwd"/></item></channel></rss>')!;
+    expect(f.items[0]!.enclosures).toEqual([]);
+    expect(() => parseFeed('<rss><channel><item><title>unterminated')).not.toThrow();
+  });
+});
+
+describe('parseOembed / discoverLinks', () => {
+  it('reads a video answer; takes the iframe src, never trusts html', () => {
+    expect(parseOembed(OEMBED, 'https://tube.test/w')).toMatchObject({ type: 'video', title: 'A talk', iframeSrc: 'https://tube.test/embed/abc', thumbnail: 'https://tube.test/t.jpg', width: 560 });
+    expect(parseOembed({ ...OEMBED, html: '<iframe src="javascript:alert(1)">' })!.iframeSrc).toBeUndefined();
+    expect(parseOembed({ version: '2.0', type: 'video' })).toBeUndefined();
+    expect(parseOembed([1, 2])).toBeUndefined();
+    expect(parseOembed({ foo: 1 })).toBeUndefined();
+  });
+  it('finds feeds and oEmbed endpoints a page advertises', () => {
+    expect(discoverLinks(PAGE, 'https://ex.test/p/')).toEqual({ oembed: ['https://ex.test/oembed?u=1'], feeds: ['https://ex.test/feed.xml'] });
+  });
+});
+
+describe('http adapter: inspect and list', () => {
+  it('inspect: a feed URL becomes kind feed; list yields enclosures as entries that play and fetch', async () => {
+    const mp3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+    const { ds, calls } = site({ 'https://ex.test/feed': reply(RSS, 'application/rss+xml'), 'https://cdn.test/a/ep1.mp3?x=1': () => new Response(mp3 as BodyInit) });
+    expect(await ds.inspect('https://ex.test/feed')).toMatchObject({ kind: 'feed', name: 'Field & Stream' });
+    const files = await ds.list('https://ex.test/feed');
+    expect(files.map((f) => f.path)).toEqual(['ep1.mp3', 'item-ep1.mp3', 'ep2.ogg']);
+    expect(new Set(files.map((f) => f.path)).size).toBe(files.length); // two ep1.mp3 never collide
+    expect(files[0]).toMatchObject({ size: 1234, type: 'audio/mpeg', modified: '2026-12-01T10:00:00.000Z', read: 'direct' });
+    expect(ds.playUrl(files[0]!)).toBe('https://cdn.test/a/ep1.mp3?x=1');
+    expect(await ds.fetchMedia(files[0]!)).toMatchObject({ family: 'audio' });
+    expect(calls.filter((c) => c.endsWith('/feed'))).toHaveLength(2);
+  });
+  it('a page that advertises a feed lists through it; one with oEmbed inspects as embed', async () => {
+    const { ds } = site({ 'https://ex.test/p/': reply(PAGE, 'text/html'), 'https://ex.test/feed.xml': reply(ATOM, 'application/atom+xml'), 'https://ex.test/oembed?u=1': reply(JSON.stringify(OEMBED), 'application/json') });
+    expect((await ds.list('https://ex.test/p/')).map((f) => f.path)).toEqual(['one.mp3']);
+    const r = await ds.inspect('https://ex.test/p/');
+    expect(r).toMatchObject({ kind: 'embed', read: 'none', name: 'A talk', embed: { iframeSrc: 'https://tube.test/embed/abc' } });
+    expect(r.play).toBeUndefined();
+    expect(await ds.fetchMedia(r).catch((e) => e)).toMatchObject({ code: 'unsupported' });
+  });
+  it('an oEmbed photo is a file; a plain page and a media file come back unchanged', async () => {
+    const { ds, calls } = site({
+      'https://ex.test/o': reply(JSON.stringify({ version: '1.0', type: 'photo', url: 'https://img.test/p.jpg', title: 'Pic' }), 'application/json'),
+      'https://ex.test/plain': reply('<html><body>hello</body></html>', 'text/html'),
+      'https://ex.test/a.mp3': () => new Response(new Uint8Array(10), { headers: { 'content-type': 'audio/mpeg' } }),
+    });
+    expect(await ds.inspect('https://ex.test/o')).toMatchObject({ kind: 'file', download: 'https://img.test/p.jpg', name: 'Pic' });
+    expect((await ds.inspect('https://ex.test/plain')).kind).toBe('file');
+    expect((await ds.inspect('https://ex.test/a.mp3')).kind).toBe('file');
+    expect(calls).toEqual(['https://ex.test/o', 'https://ex.test/plain']); // a media extension is never fetched to ask
+  });
+  it('list of a non-feed is unsupported; an HTTP error is not-found; a media body is never read', async () => {
+    const { ds } = site({ 'https://ex.test/plain': reply('<html></html>', 'text/html'), 'https://ex.test/a.mp3': () => new Response('x', { headers: { 'content-type': 'audio/mpeg' } }) });
+    expect(await ds.list('https://ex.test/plain').catch((e) => e)).toMatchObject({ code: 'unsupported' });
+    expect(await ds.list('https://ex.test/a.mp3').catch((e) => e)).toMatchObject({ code: 'unsupported' });
+    expect(await ds.list('https://ex.test/missing').catch((e) => e)).toMatchObject({ code: 'not-found' });
+  });
+  it('list of a feed that refuses CORS, in a page without a proxy, says network', async () => {
+    const ds = createDeshare({ fetch: (async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch, browser: true });
+    expect(await ds.list('https://ex.test/feed').catch((e) => e)).toMatchObject({ code: 'network' });
+  });
+});
+
+describe('hostile and awkward input', () => {
+  it('2 MiB of hostile markup finishes fast (linear scan)', () => {
+    const t0 = performance.now();
+    parseFeed('<rss><channel>' + '<item>'.repeat(300_000), 'https://ex.test/');
+    parseFeed('<rss><channel><item><enclosure ' + 'a'.repeat(2_000_000));
+    discoverLinks('<link ' + 'a'.repeat(262_000) + '>', 'https://ex.test/');
+    parseFeed('<rss>' + '<a b="'.repeat(300_000));
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+  it('comments, CDATA holding closing tags, prefixes, image thumbnails', () => {
+    const f = parseFeed(`<rss xmlns:media="m"><channel><title>T</title><!-- <item><enclosure url="https://evil.test/c.mp3"/></item> -->
+<item><title><![CDATA[a </item> b]]></title><enclosure url="https://ex.test/a.mp3"/><media:content medium="image" url="https://ex.test/t.jpg"/></item></channel></rss>`)!;
+    expect(f.items).toHaveLength(1);
+    expect(f.items[0]).toMatchObject({ title: 'a </item> b', enclosures: [{ url: 'https://ex.test/a.mp3' }] });
+    const a = parseFeed('<atom:feed xmlns:atom="x"><atom:title>A</atom:title><atom:entry><atom:link rel="enclosure" href="https://ex.test/e.mp3"/></atom:entry></atom:feed>')!;
+    expect(a).toMatchObject({ title: 'A', items: [{ enclosures: [{ url: 'https://ex.test/e.mp3' }] }] });
+  });
+  it('an iframe data-src is not the src; an unquoted src is read', () => {
+    expect(parseOembed({ version: '1.0', type: 'video', html: '<iframe data-src="https://a.test/x" src="https://b.test/y">' })!.iframeSrc).toBe('https://b.test/y');
+    expect(parseOembed({ version: '1.0', type: 'video', html: '<iframe src=https://b.test/z></iframe>' })!.iframeSrc).toBe('https://b.test/z');
+  });
+  it('an enclosure name is never a path', () => {
+    expect(enclosureName({ url: 'https://ex.test/..%2F..%2Fetc%2Fpasswd' })).not.toMatch(/[\\/]/);
+    expect(enclosureName({ url: 'https://ex.test/' }, 'a/b\\c')).toBe('a_b_c');
+  });
+});
+
+describe('http adapter: reading it right', () => {
+  it('relative links resolve against the address asked for, not the proxy that answered', async () => {
+    const page = '<html><head><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head></html>';
+    const feed = '<rss><channel><item><enclosure url="/a.mp3" type="audio/mpeg"/></item></channel></rss>';
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const u = new URL(String(input));
+      const target = u.hostname === 'proxy.test' ? u.searchParams.get('url')! : String(input);
+      void init;
+      const body = target === 'https://ex.test/p' ? page : target === 'https://ex.test/feed.xml' ? feed : 'x';
+      const r = new Response(body, { headers: { 'content-type': target.endsWith('.xml') ? 'application/rss+xml' : 'text/html' } });
+      Object.defineProperty(r, 'url', { value: u.hostname === 'proxy.test' ? 'https://proxy.test/?url=' + encodeURIComponent(target) : target });
+      return r;
+    }) as typeof globalThis.fetch;
+    const ds = createDeshare({ fetch, browser: true, proxy: proxyVia('https://proxy.test/') });
+    const files = await ds.list('https://ex.test/p');
+    expect(files.map((f) => f.download)).toEqual(['https://ex.test/a.mp3']);
+  });
+  it('inspect never makes a plain link worse: unreadable, an error answer and a refusal come back unchanged', async () => {
+    const down = createDeshare({ fetch: (async () => { throw new TypeError('Failed to fetch'); }) as typeof fetch, browser: true });
+    expect((await down.inspect('https://ex.test/x')).kind).toBe('file');
+    const err = createDeshare({ fetch: (async () => new Response('no', { status: 500 })) as typeof fetch });
+    expect((await err.inspect('https://ex.test/x')).kind).toBe('file');
+  });
+  it('an oEmbed endpoint that fails does not hide the feed the page advertises; https never leads to http', async () => {
+    const page = '<html><head><link rel="alternate" type="application/json+oembed" href="/o"><link rel="alternate" type="application/rss+xml" href="/f.xml"><link rel="alternate" type="application/rss+xml" href="http://ex.test/plain.xml"></head></html>';
+    const { ds, calls } = site({ 'https://ex.test/p': reply(page, 'text/html') });
+    const r = await ds.inspect('https://ex.test/p');
+    expect(r).toMatchObject({ kind: 'feed', download: 'https://ex.test/f.xml' });
+    expect(calls.some((c) => c.startsWith('http://'))).toBe(false);
+  });
+  it('a media file mislabelled text/plain, or with no type, is recognised by its bytes and the body is cancelled', async () => {
+    let cancelled = 0;
+    const mp3 = () => {
+      const body = new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4])); }, cancel() { cancelled++; } });
+      return new Response(body, { headers: { 'content-type': 'text/plain' } });
+    };
+    const { ds } = site({ 'https://ex.test/noext': mp3 });
+    expect((await ds.inspect('https://ex.test/noext')).kind).toBe('file');
+    expect(cancelled).toBe(1);
+  });
+  it('a feed served as octet-stream is still found', async () => {
+    const { ds } = site({ 'https://ex.test/f': reply(RSS, 'application/octet-stream') });
+    expect((await ds.inspect('https://ex.test/f')).kind).toBe('feed');
+  });
+  it('a media address is never requested to ask what it is', async () => {
+    const { ds, calls } = site({});
+    expect((await ds.inspect('https://ex.test/a.mp3')).kind).toBe('file');
+    expect(await ds.list('https://ex.test/a.mp3').catch((e) => e)).toMatchObject({ code: 'unsupported' });
+    expect(calls).toEqual([]);
+  });
+  it('an abort reaches inspect', async () => {
+    const c = new AbortController();
+    const ds = createDeshare({ fetch: (async (_u: RequestInfo | URL, init?: RequestInit) => { c.abort(); if (init?.signal?.aborted) throw new DOMException('Aborted', 'AbortError'); return new Response(''); }) as typeof fetch, browser: false });
+    await expect(ds.inspect('https://ex.test/x', { signal: c.signal })).rejects.toBeTruthy();
+  });
+});

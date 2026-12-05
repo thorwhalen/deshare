@@ -240,7 +240,7 @@ export function createDeshare({
       if (member) r = { ...r, downloadEndpoint: false };
       if (!member && r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
       if (!member && !r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
-      if (!member && (r.kind === 'folder' || r.kind === 'document' || r.read === 'none')) throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
+      if (!member && (r.kind === 'folder' || r.kind === 'document' || r.kind === 'feed' || r.read === 'none')) throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
       const provider = r.provider;
       let res: Response;
       if (member) {
