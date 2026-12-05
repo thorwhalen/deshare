@@ -39,7 +39,7 @@ Consequences, as encoded in the adapters:
 | [nurlresolver](https://www.npmjs.com/package/nurlresolver) [1] | MIT | "url resolver for node": scrapes file-hosting pages with `got`, `scrape-it`, `tough-cookie` | avoid: Node-only, scraping, no folders |
 | [drive-url](https://www.npmjs.com/package/drive-url) [2], [dg-url](https://www.npmjs.com/package/dg-url) [3] | MIT | string rewrites of a Drive (and Dropbox) link to a download link; last released 2023 and 2022 | study only: no folders, no CORS, no checks |
 | [onedrive-link](https://www.npmjs.com/package/onedrive-link) [4] | MIT | a CLI generating OneDrive download links | measure its rule before adopting it |
-| [fflate](https://github.com/101arrowz/fflate) [5] | MIT, 0 dependencies | streaming zip/deflate in the browser | depend, when Dropbox folders are expanded in the page |
+| [fflate](https://github.com/101arrowz/fflate) [5] | MIT, 0 dependencies | streaming zip/deflate in the browser | depended on (deshare 0.2): Dropbox folders are expanded in the page |
 | [@zip.js/zip.js](https://www.npmjs.com/package/@zip.js/zip.js) [6] | BSD-3-Clause | zip reading with Web Streams | alternative to fflate |
 | [file-type](https://www.npmjs.com/package/file-type) [7] | MIT | magic-number detection of hundreds of binary formats, browser build, Web streams | seam candidate for a richer sniffer; v0.1 ships a small built-in table |
 | [music-metadata](https://www.npmjs.com/package/music-metadata) [8] | MIT | audio tags and durations, browser | later: titles and durations of listed files |

@@ -24,7 +24,7 @@ const r = ds.resolve(pasted);   // pure: validate a form field as the user types
 
 ## The four answers to read off a result
 
-- `kind`: `file`, `archive` (a Dropbox folder: one zip), `folder` (Drive: list it), `document` (Google Docs: needs an export link), `unknown` (`await ds.inspect(x)` asks the provider).
+- `kind`: `file`, `archive` (a Dropbox folder: one zip; `list` expands it), `folder` (Drive: list it), `document` (Google Docs: needs an export link), `unknown` (`await ds.inspect(x)` asks the provider).
 - `play`: load it through `ds.playUrl(x)` (which adds a Drive key at use: results never hold keys). No CORS needed, so this works even where `read` is `proxy`.
 - `read`: what `fetch()` of `download` needs from a page: `direct`, `proxy` (Dropbox, Drive without a key), `key` (Drive API), `none`.
 - `reason`: the sentence to show the user whenever something is missing.
@@ -33,7 +33,7 @@ const r = ds.resolve(pasted);   // pure: validate a form field as the user types
 
 - **Playing a user's link needs no server.** Use `play`. Only reading the bytes (to upload, to analyse, to cache) may need the proxy.
 - **Listing a Drive folder needs no server**, given a Google browser key (Drive API enabled, restricted to the site's address). The key is meant to ship in the page.
-- **A Dropbox folder needs a server today**: it downloads as one zip, and its first hop refuses other pages. Mirror it server-side, or proxy the zip and expand it in the page (not in v0.1).
+- **A Dropbox folder needs a proxy**: it downloads as one zip whose first hop refuses other pages. With a `proxy`, `await ds.list(folderLink)` expands the zip in the page and `ds.fetchMedia(entry)` reads a member from the held expansion (list again if it says the expansion was dropped). The whole expansion is held in memory unless you pass `archives` (an `ArchiveStore`) and is capped by `maxArchiveBytes`.
 - **Never keep bytes without `fetchMedia`'s checks**: a share host answers a bad link with its own HTML page, with a `200`.
 
 Errors are `DeshareError` with a `code`; branch on the code, show the message. Measurements and sources: `docs/research/share-links-in-the-browser.md` in the package.

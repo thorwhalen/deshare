@@ -1,0 +1,74 @@
+import { describe, expect, it } from 'vitest';
+import { zipSync, strToU8 } from 'fflate';
+import { createDeshare, DeshareError, memoryArchiveStore } from '../src';
+import { safeMemberPath } from '../src/zip';
+
+const FOLDER = 'https://www.dropbox.com/scl/fo/abc/def?rlkey=SECRETKEY&dl=0';
+const ID3 = new Uint8Array([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0, 1, 2, 3, 4]);
+const HTML = strToU8('<!DOCTYPE html><html><body>Sign in</body></html>');
+
+const zip = () => zipSync({ 'live/': new Uint8Array(0), 'live/b.mp3': ID3, 'a.mp3': ID3, 'notes.html': HTML, '../evil.mp3': ID3, '/abs.mp3': ID3 });
+
+/** A proxy that serves the zip and counts downloads. */
+function setup(body: () => Uint8Array = zip, status = 200) {
+  const hits: string[] = [];
+  const fetch = (async (input: RequestInfo | URL) => {
+    hits.push(String(input));
+    return new Response(body() as BodyInit, { status });
+  }) as typeof globalThis.fetch;
+  const proxy = (url: string, init: RequestInit, f: typeof globalThis.fetch) => f(url, init);
+  return { hits, ds: createDeshare({ fetch, proxy, browser: true }) };
+}
+
+describe('list (a folder that downloads as one zip)', () => {
+  it('expands the zip once; fetchMedia(entry) reads the held member with no second download', async () => {
+    const { hits, ds } = setup();
+    const files = await ds.list(FOLDER);
+    expect(files.map((f) => f.path)).toEqual(['a.mp3', 'live/b.mp3', 'notes.html']); // dirs and unsafe paths dropped
+    expect(files[1]).toMatchObject({ name: 'b.mp3', size: ID3.length, read: 'direct' });
+    expect(JSON.stringify(files)).not.toContain('SECRETKEY');
+    expect(hits).toHaveLength(1);
+    const got = await ds.fetchMedia(files[1]!);
+    expect(got).toMatchObject({ family: 'audio', type: 'audio/mpeg', name: 'b.mp3', size: ID3.length });
+    expect(new Uint8Array(await got.blob.arrayBuffer())).toEqual(ID3);
+    await expect(ds.fetchMedia(files[2]!)).rejects.toMatchObject({ code: 'not-media' }); // a page is not audio
+    expect(hits).toHaveLength(1);
+  });
+
+  it('recursive: false stays at the top', async () => {
+    expect((await setup().ds.list(FOLDER, { recursive: false })).map((f) => f.path)).toEqual(['a.mp3', 'notes.html']);
+  });
+
+  it('without a proxy in a page: needs-proxy', async () => {
+    const err = await createDeshare({ fetch: (async () => new Response('')) as typeof fetch, browser: true }).list(FOLDER).catch((e) => e);
+    expect(err.code).toBe('needs-proxy');
+  });
+
+  it('a zip that expands past maxArchiveBytes is too-large', async () => {
+    const big = () => zipSync({ 'x.bin': new Uint8Array(100_000) });
+    const ds = createDeshare({ fetch: (async () => new Response(big() as BodyInit)) as typeof fetch, proxy: (u, i, f) => f(u, i), browser: true, maxArchiveBytes: 1000 });
+    expect(await ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'too-large' });
+  });
+
+  it('a body that is not a zip is bad-response; a refusal is refused', async () => {
+    expect(await setup(() => strToU8('not a zip at all, just text')).ds.list(FOLDER).catch((e) => e)).toBeInstanceOf(DeshareError);
+    expect(await setup(() => new Uint8Array(), 403).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'refused' });
+  });
+
+  it('a dropped expansion says to list again', async () => {
+    const store = memoryArchiveStore(1);
+    const { fetch } = { fetch: (async () => new Response(zip() as BodyInit)) as typeof globalThis.fetch };
+    const ds = createDeshare({ fetch, proxy: (u, i, f) => f(u, i), browser: true, archives: store });
+    const first = await ds.list(FOLDER);
+    await ds.list(FOLDER); // keep=1: the first is evicted
+    expect(await ds.fetchMedia(first[0]!).catch((e) => e)).toMatchObject({ code: 'not-found' });
+  });
+});
+
+describe('safeMemberPath', () => {
+  it('keeps plain paths; refuses directories, climbing, absolute and drive paths', () => {
+    expect(safeMemberPath('a/b.mp3')).toBe('a/b.mp3');
+    expect(safeMemberPath('a\\b.mp3')).toBe('a/b.mp3');
+    for (const bad of ['d/', '../x', 'a/../x', '/x', 'C:/x', 'a\u0000b']) expect(safeMemberPath(bad)).toBeUndefined();
+  });
+});
