@@ -17,6 +17,7 @@ import { familyOf, sniff as defaultSniff, type MediaFamily, type Sniffed } from 
 import type { Adapter, AsyncOptions, Context, Entry, Keys, ListOptions, Proxy, Resolved } from './types';
 import { DeshareError } from './types';
 import { parseHttpUrl, redact } from './urls';
+import { expandZip, memoryArchiveStore, type ArchiveStore } from './zip';
 
 export interface DeshareOptions {
   /** The transport (default `globalThis.fetch`). Tests pass recorded answers; a server passes its own. */
@@ -29,6 +30,10 @@ export interface DeshareOptions {
   adapters?: Adapter[];
   /** Whether this runtime enforces CORS (default: true in a page or a worker, false in Node). */
   browser?: boolean;
+  /** Where an expanded folder zip is kept between `list` and `fetchMedia` (default: in memory, up to `maxArchiveBytes`, oldest archive dropped first; entries work only in the instance that listed them). */
+  archives?: ArchiveStore;
+  /** The most a folder zip may expand to (default: `maxBytes` of `fetchMedia`'s default, 512 MB in a page, 2 GiB elsewhere); more is `too-large`. */
+  maxArchiveBytes?: number;
 }
 
 export interface FetchMediaOptions extends AsyncOptions {
@@ -81,7 +86,7 @@ export interface Deshare {
   play(target: Target, opts?: AsyncOptions): Promise<string>;
   /** The file's or folder's own name, asked of the provider when the link does not carry it. */
   name(target: Target, opts?: AsyncOptions): Promise<string>;
-  /** A folder's files (a Drive folder today). */
+  /** A folder's files: a Drive folder through its API, a folder that downloads as one zip (Dropbox) by expanding the zip, which `fetchMedia(entry)` then reads without a second download. */
   list(link: Target, opts?: ListOptions): Promise<Entry[]>;
   /** The bytes, checked: at most `maxBytes`, not the host's own page, of an accepted family (by magic numbers). */
   fetchMedia(target: Target, opts?: FetchMediaOptions & { sink?: undefined }): Promise<FetchedMedia>;
@@ -113,6 +118,8 @@ export function createDeshare({
   keys = {},
   adapters = defaultAdapters(),
   browser = inBrowser(),
+  maxArchiveBytes = browser ? DFLT_MAX_BYTES.browser : DFLT_MAX_BYTES.other,
+  archives = memoryArchiveStore(maxArchiveBytes),
 }: DeshareOptions = {}): Deshare {
   const adapterFor = (provider: string) => adapters.find((a) => a.id === provider);
 
@@ -189,11 +196,27 @@ export function createDeshare({
   async function list(t: Target, opts: ListOptions = {}): Promise<Entry[]> {
     const r = toLink(t);
     const a = adapterFor(r.provider);
-    if (!a?.list) {
-      const why = r.kind === 'archive' ? 'This folder downloads as one zip; listing it means expanding that zip, which this version does not do yet.' : r.reason ?? 'This link is not a folder this version can list.';
-      throw new DeshareError('unsupported', why, { provider: r.provider });
+    if (a?.list) return a.list(r, ctx, opts);
+    if (r.kind === 'archive' && r.download && r.read !== 'none') return listArchive(r, opts);
+    throw new DeshareError('unsupported', r.reason ?? 'This link is not a folder this version can list.', { provider: r.provider });
+  }
+
+  let archiveCount = 0;
+  /** Read the zip once, expand it into the store, and list its files as entries that point at the expansion. */
+  async function listArchive(r: Resolved, { recursive = true, signal }: ListOptions): Promise<Entry[]> {
+    const res = await read(r, { signal });
+    if (!res.ok) {
+      const a = adapterFor(r.provider);
+      if (a?.refusal) throw await a.refusal(res);
+      throw new DeshareError(res.status === 404 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response', `The folder download answered ${res.status} (is it shared with anyone who has the link?).`, { provider: r.provider, status: res.status });
     }
-    return a.list(r, ctx, opts);
+    const members = await expandZip(res, { maxBytes: maxArchiveBytes, provider: r.provider, signal });
+    const id = `zip-${++archiveCount}-${Math.random().toString(36).slice(2, 8)}`;
+    await archives.put(id, members);
+    return members
+      .filter((m) => recursive || !m.path.includes('/'))
+      .sort((x, y) => (x.path < y.path ? -1 : x.path > y.path ? 1 : 0))
+      .map((m): Entry => ({ provider: r.provider, path: m.path, name: m.path.split('/').pop()!, size: m.bytes.length, read: 'direct', archive: id }));
   }
 
   async function fetchMedia(t: Target, { accept = ['audio', 'video'], maxBytes = browser ? DFLT_MAX_BYTES.browser : DFLT_MAX_BYTES.other, sniff = defaultSniff, sniffBytes = SNIFF_AT, sink, signal }: FetchMediaOptions = {}): Promise<FetchedMedia | FetchedToSink> {
@@ -213,11 +236,18 @@ export function createDeshare({
     async function fetchInto(t: Target, writer: WritableStreamDefaultWriter<Uint8Array> | undefined): Promise<FetchedMedia | FetchedToSink> {
       let r = toLink(t);
       const a = adapterFor(r.provider);
-      if (r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
-      if (!r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
-      if (r.kind === 'folder' || r.kind === 'document' || r.read === 'none') throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
+      const member = typeof t === 'object' && isEntry(t) && t.archive ? t : undefined;
+      if (member) r = { ...r, downloadEndpoint: false };
+      if (!member && r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
+      if (!member && !r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
+      if (!member && (r.kind === 'folder' || r.kind === 'document' || r.read === 'none')) throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
       const provider = r.provider;
-      const res = await read(r, { signal });
+      let res: Response;
+      if (member) {
+        const bytes = await archives.get(member.archive!, member.path);
+        if (!bytes) throw new DeshareError('not-found', `${member.path} is no longer held (its folder's expansion was dropped): list the folder again.`, { provider });
+        res = new Response(bytes as BodyInit, { status: 200, headers: { 'content-length': String(bytes.length) } });
+      } else res = await read(r, { signal });
       if (!res.ok) {
         if (a?.refusal) throw await a.refusal(res);
         const code = res.status === 404 || res.status === 410 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response';
@@ -238,7 +268,7 @@ export function createDeshare({
       const check = async (head: Uint8Array) => {
         verdict = decide(await sniffed(head), declaredType, accept);
         if (verdict.family === 'html' && (link.downloadEndpoint || (accept !== 'any' && !accept.includes('html'))) && !isAttachment(res.headers)) {
-          throw new DeshareError('not-media', `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
+          throw new DeshareError('not-media', member ? `${member.path} is a web page, not ${accept === 'any' ? 'a file' : accept.join(' or ')}.` : `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
         }
         if (verdict.family === 'archive' && link.kind === 'archive' && accept !== 'any' && !accept.includes('archive')) {
           throw new DeshareError('not-media', 'This is a folder link: it downloads as a zip of the whole folder, not one media file.', { provider });

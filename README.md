@@ -69,7 +69,7 @@ Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-
 | Link | Play in a media element | Read with `fetch()` from a page | List |
 |---|---|---|---|
 | Dropbox file (`/scl/fi/`, `/s/`) | yes (`raw=1`) | **direct**: deshare reads it from `dl.dropboxusercontent.com`, which allows any origin and `Range` (measured 2026-12-04, also for legacy `/s/`) | n/a |
-| Dropbox folder (`/scl/fo/`, `/sh/`) | no (one zip) | **proxy**, same redirect; the zip host itself allows any origin | not yet (needs the zip expanded) |
+| Dropbox folder (`/scl/fo/`, `/sh/`) | no (one zip) | **proxy**, same redirect; the zip host itself allows any origin | yes, by expanding the zip once in the page (fflate); `fetchMedia(entry)` reads the held member, no second download. Needs the proxy; the expansion is capped by `maxArchiveBytes` and held by `archives` (default: in memory, up to that cap; entries work only in the instance that listed them; `recursive: false` still downloads the whole zip) |
 | iCloud Drive file (`icloud.com/iclouddrive/…`) | yes, after one request that finds the URL | **direct**: Apple's lookup and its download host both allow other pages and `Range` (measured 2026-12-04). The download URL expires after about 15 minutes, so `play` / `fetchMedia` look it up each time they are called and no result ever holds it | n/a |
 | iCloud Drive folder | no | refused: Apple lists a shared folder only to a signed-in account | no |
 | Google Drive file | yes | with a **key**: directly through the Drive API; without: proxy | n/a |
@@ -165,7 +165,7 @@ The string unions (`kind`, `read`, error `code`, media `family`) are open: new v
 
 ## Design
 
-Four seams, each one option with a working default: `fetch` (the transport), `proxy` (reaching hosts that refuse other pages), `keys` (provider credentials), `adapters` (providers). The roadmap (zip folders, podcast pages, a redirect-only proxy, now `proxyRedirect`) is in the [issues](https://github.com/thorwhalen/deshare/issues). The Python counterpart that inspired it is [graze](https://github.com/thorwhalen/graze)'s `share_links` and `fetch_media`. deshare takes its ideas (a reason for every refusal, folders as archives, secrets kept verbatim) and adds what a browser changes: playing and reading are different permissions.
+Four seams, each one option with a working default: `fetch` (the transport), `proxy` (reaching hosts that refuse other pages), `keys` (provider credentials), `adapters` (providers). The roadmap (podcast pages, a redirect-only proxy, now `proxyRedirect`) is in the [issues](https://github.com/thorwhalen/deshare/issues). The Python counterpart that inspired it is [graze](https://github.com/thorwhalen/graze)'s `share_links` and `fetch_media`. deshare takes its ideas (a reason for every refusal, folders as archives, secrets kept verbatim) and adds what a browser changes: playing and reading are different permissions.
 
 ## License
 

@@ -78,6 +78,8 @@ export interface Entry {
   /** The provider's id of the file (a Drive file id). */
   id?: string;
   resourceKey?: string;
+  /** Set on a file of an expanded archive (a Dropbox folder's zip): the instance's handle on the held expansion. `fetchMedia(entry)` reads it from there, with no request. */
+  archive?: string;
   size?: number;
   /** ISO 8601. */
   modified?: string;

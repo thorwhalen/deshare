@@ -18,6 +18,8 @@ export { defaultAdapters, dropbox, gdrive, icloud, onedrive, http, driveMediaUrl
 export { proxyVia, proxyRedirect } from './proxy';
 export { sniff, sniffedFromMime } from './sniff';
 export type { MediaFamily, Sniffed } from './sniff';
+export { memoryArchiveStore } from './zip';
+export type { ArchiveStore, Member } from './zip';
 export { redact } from './urls';
 export { DeshareError } from './types';
 export type { Adapter, AsyncOptions, Context, DeshareErrorCode, Entry, Keys, LinkKind, ListOptions, Proxy, ReadAccess, Resolved, Use } from './types';

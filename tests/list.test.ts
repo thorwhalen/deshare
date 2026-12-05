@@ -59,10 +59,9 @@ describe('list (Google Drive)', () => {
     expect(await createDeshare({ fetch, keys: { google: 'K' } }).name(FOLDER)).toBe('Field recordings');
   });
 
-  it('a Dropbox folder cannot be listed yet, and says why', async () => {
-    const err = await createDeshare().list('https://www.dropbox.com/scl/fo/a/b?rlkey=x').catch((e) => e);
+  it('a plain file link is not a folder: unsupported, and no request', async () => {
+    const err = await createDeshare({ fetch: (() => { throw new Error('no request expected'); }) as typeof fetch }).list('https://example.com/a.mp3').catch((e) => e);
     expect(err.code).toBe('unsupported');
-    expect(err.message).toMatch(/zip/);
   });
 });
 
