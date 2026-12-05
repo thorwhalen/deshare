@@ -24,19 +24,19 @@ describe('list (a folder that downloads as one zip)', () => {
   it('expands the zip once; fetchMedia(entry) reads the held member with no second download', async () => {
     const { hits, ds } = setup();
     const files = await ds.list(FOLDER);
-    expect(files.map((f) => f.path)).toEqual(['a.mp3', 'live/b.mp3', 'notes.html']); // dirs and unsafe paths dropped
-    expect(files[1]).toMatchObject({ name: 'b.mp3', size: ID3.length, read: 'direct' });
+    expect(files.map((f) => f.path)).toEqual(['a.mp3', 'abs.mp3', 'live/b.mp3', 'notes.html']); // dirs and climbing paths dropped
+    expect(files[2]).toMatchObject({ name: 'b.mp3', size: ID3.length, read: 'direct' });
     expect(JSON.stringify(files)).not.toContain('SECRETKEY');
     expect(hits).toHaveLength(1);
-    const got = await ds.fetchMedia(files[1]!);
+    const got = await ds.fetchMedia(files[2]!);
     expect(got).toMatchObject({ family: 'audio', type: 'audio/mpeg', name: 'b.mp3', size: ID3.length });
     expect(new Uint8Array(await got.blob.arrayBuffer())).toEqual(ID3);
-    await expect(ds.fetchMedia(files[2]!)).rejects.toMatchObject({ code: 'not-media' }); // a page is not audio
+    await expect(ds.fetchMedia(files[3]!)).rejects.toMatchObject({ code: 'not-media' }); // a page is not audio
     expect(hits).toHaveLength(1);
   });
 
   it('recursive: false stays at the top', async () => {
-    expect((await setup().ds.list(FOLDER, { recursive: false })).map((f) => f.path)).toEqual(['a.mp3', 'notes.html']);
+    expect((await setup().ds.list(FOLDER, { recursive: false })).map((f) => f.path)).toEqual(['a.mp3', 'abs.mp3', 'notes.html']);
   });
 
   it('without a proxy in a page: needs-proxy', async () => {
@@ -51,12 +51,12 @@ describe('list (a folder that downloads as one zip)', () => {
   });
 
   it('a body that is not a zip is bad-response; a refusal is refused', async () => {
-    expect(await setup(() => strToU8('not a zip at all, just text')).ds.list(FOLDER).catch((e) => e)).toBeInstanceOf(DeshareError);
+    expect(await setup(() => strToU8('not a zip at all, just text')).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     expect(await setup(() => new Uint8Array(), 403).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'refused' });
   });
 
   it('a dropped expansion says to list again', async () => {
-    const store = memoryArchiveStore(1);
+    const store = memoryArchiveStore(10); // smaller than one expansion: only the newest is kept
     const { fetch } = { fetch: (async () => new Response(zip() as BodyInit)) as typeof globalThis.fetch };
     const ds = createDeshare({ fetch, proxy: (u, i, f) => f(u, i), browser: true, archives: store });
     const first = await ds.list(FOLDER);
@@ -65,10 +65,42 @@ describe('list (a folder that downloads as one zip)', () => {
   });
 });
 
+describe('expandZip hardening', () => {
+  it('thousands of small files in one chunk do not overflow the stack', async () => {
+    const files = Object.fromEntries(Array.from({ length: 5000 }, (_, i) => [`d/f${i}.mp3`, ID3]));
+    const got = await setup(() => zipSync(files)).ds.list(FOLDER);
+    expect(got).toHaveLength(5000);
+  });
+  it('a truncated zip is bad-response, never a partial listing', async () => {
+    const full = zipSync({ 'a.mp3': ID3, 'b.mp3': ID3 }, { level: 0 });
+    for (const cut of [60, 80, full.length - 5]) {
+      expect(await setup(() => full.slice(0, cut)).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('a repeated path keeps one entry (the last); a leading slash is dropped; an empty folder lists as none', async () => {
+    const got = await setup(() => zipSync({ './a.mp3': new Uint8Array([1]), 'a.mp3': ID3, '/top.mp3': ID3 })).ds.list(FOLDER);
+    expect(got.map((f) => [f.path, f.size])).toEqual([['a.mp3', ID3.length], ['top.mp3', ID3.length]]);
+    expect(await setup(() => zipSync({ 'only/': new Uint8Array(0) })).ds.list(FOLDER)).toEqual([]);
+  });
+  it('a page inside the folder is refused as media with words about the file, not a URL; accept html allows it', async () => {
+    const { ds } = setup();
+    const page = (await ds.list(FOLDER)).find((f) => f.path === 'notes.html')!;
+    const err = await ds.fetchMedia(page).catch((e) => e);
+    expect(err.message).toContain('notes.html');
+    expect(err.message).not.toContain('valid URL');
+    expect(await ds.fetchMedia(page, { accept: ['html'] })).toMatchObject({ family: 'html' });
+  });
+  it('compressed bytes over the cap are too-large even when nothing expands', async () => {
+    const ds = createDeshare({ fetch: (async () => new Response(zip() as BodyInit)) as typeof fetch, proxy: (u, i, f) => f(u, i), browser: true, maxArchiveBytes: 50 });
+    expect(await ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'too-large' });
+  });
+});
+
 describe('safeMemberPath', () => {
   it('keeps plain paths; refuses directories, climbing, absolute and drive paths', () => {
     expect(safeMemberPath('a/b.mp3')).toBe('a/b.mp3');
     expect(safeMemberPath('a\\b.mp3')).toBe('a/b.mp3');
-    for (const bad of ['d/', '../x', 'a/../x', '/x', 'C:/x', 'a\u0000b']) expect(safeMemberPath(bad)).toBeUndefined();
+    expect(safeMemberPath('/x')).toBe('x');
+    for (const bad of ['d/', '../x', 'a/../x', 'C:/x', 'a\u0000b']) expect(safeMemberPath(bad)).toBeUndefined();
   });
 });

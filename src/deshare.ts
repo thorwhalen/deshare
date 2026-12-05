@@ -30,7 +30,7 @@ export interface DeshareOptions {
   adapters?: Adapter[];
   /** Whether this runtime enforces CORS (default: true in a page or a worker, false in Node). */
   browser?: boolean;
-  /** Where an expanded folder zip is kept between `list` and `fetchMedia` (default: the last four, in memory). */
+  /** Where an expanded folder zip is kept between `list` and `fetchMedia` (default: in memory, up to `maxArchiveBytes`, oldest archive dropped first; entries work only in the instance that listed them). */
   archives?: ArchiveStore;
   /** The most a folder zip may expand to (default: `maxBytes` of `fetchMedia`'s default, 512 MB in a page, 2 GiB elsewhere); more is `too-large`. */
   maxArchiveBytes?: number;
@@ -118,8 +118,8 @@ export function createDeshare({
   keys = {},
   adapters = defaultAdapters(),
   browser = inBrowser(),
-  archives = memoryArchiveStore(),
   maxArchiveBytes = browser ? DFLT_MAX_BYTES.browser : DFLT_MAX_BYTES.other,
+  archives = memoryArchiveStore(maxArchiveBytes),
 }: DeshareOptions = {}): Deshare {
   const adapterFor = (provider: string) => adapters.find((a) => a.id === provider);
 
@@ -237,8 +237,9 @@ export function createDeshare({
       let r = toLink(t);
       const a = adapterFor(r.provider);
       const member = typeof t === 'object' && isEntry(t) && t.archive ? t : undefined;
-      if (r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
-      if (!r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
+      if (member) r = { ...r, downloadEndpoint: false };
+      if (!member && r.kind === 'unknown' && a?.inspect) r = await a.inspect(r, ctx, { signal });
+      if (!member && !r.download && a?.locate) r = { ...r, ...(await a.locate(r, ctx, { signal })) };
       if (!member && (r.kind === 'folder' || r.kind === 'document' || r.read === 'none')) throw new DeshareError('unsupported', r.reason ?? 'This link is not one file.', { provider: r.provider });
       const provider = r.provider;
       let res: Response;
@@ -267,7 +268,7 @@ export function createDeshare({
       const check = async (head: Uint8Array) => {
         verdict = decide(await sniffed(head), declaredType, accept);
         if (verdict.family === 'html' && (link.downloadEndpoint || (accept !== 'any' && !accept.includes('html'))) && !isAttachment(res.headers)) {
-          throw new DeshareError('not-media', `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
+          throw new DeshareError('not-media', member ? `${member.path} is a web page, not ${accept === 'any' ? 'a file' : accept.join(' or ')}.` : `${redact(link.download!)} answered with a web page, not the file (it may need signing in, or not be shared with anyone who has the link).`, { provider });
         }
         if (verdict.family === 'archive' && link.kind === 'archive' && accept !== 'any' && !accept.includes('archive')) {
           throw new DeshareError('not-media', 'This is a folder link: it downloads as a zip of the whole folder, not one media file.', { provider });
