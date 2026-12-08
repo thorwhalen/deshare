@@ -53,7 +53,7 @@ const PUSH_BYTES = 32 * 1024;
 /** The most files one zip may hold. */
 const MAX_MEMBERS = 100_000;
 /** The end-of-central-directory record is within this many bytes of the end. */
-const EOCD_WINDOW = 65_535 + 22;
+const EOCD_WINDOW = 65_535 + 22 + 20 + 56; // the longest comment, the end record, and a zip64 locator and end record before it
 
 /**
  * Expand a zip body. Neither the expanded total nor the compressed bytes read may pass `maxBytes`
@@ -115,13 +115,35 @@ export async function expandZip(
     await reader.cancel().catch(() => undefined);
     throw e;
   }
-  if (!hasEndRecord(tail)) throw new DeshareError('bad-response', 'The folder download ended early (the zip is cut short).', { provider });
+  if (!hasEndRecord(tail, read)) throw new DeshareError('bad-response', 'The folder download ended early (the zip is cut short).', { provider });
   const last = new Map(members.map((m) => [m.path, m]));
   return [...last.values()];
 }
 
-/** Whether the bytes hold a zip end-of-central-directory signature (`PK\x05\x06`). */
-function hasEndRecord(tail: Uint8Array): boolean {
-  for (let i = tail.length - 22; i >= 0; i--) if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6) return true;
+/**
+ * Whether `tail`, the last bytes of a body of `bodyLength` bytes, holds the zip's own
+ * end-of-central-directory record (`PK\x05\x06`): one whose central directory ends right
+ * where the record starts in the whole body. The record of a stored inner zip, inside a
+ * body cut short, counts its offsets from the inner zip's start, so it never matches; bytes
+ * after the real record (some servers add them) are allowed, as zip readers allow them. A zip
+ * behind prefix bytes (a self-extractor) must have its offsets adjusted (`zip -A`); one that
+ * does not is refused, as the price of telling a cut-short body from a whole one.
+ */
+function hasEndRecord(tail: Uint8Array, bodyLength: number): boolean {
+  const u16 = (i: number) => tail[i]! | (tail[i + 1]! << 8);
+  const u32 = (i: number) => u16(i) + u16(i + 2) * 0x10000;
+  const sig = (i: number, a: number, b: number) => tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === a && tail[i + 3] === b;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (!sig(i, 5, 6) || i + 22 + u16(i + 20) > tail.length) continue; // its comment must fit
+    const here = bodyLength - (tail.length - i); // where this record starts in the whole body
+    if (i >= 20 && sig(i - 20, 6, 7)) {
+      // zip64: the locator before it points at the zip64 end record, which must end right at the
+      // locator (an inner zip's locator counts from the inner zip's start, so it never does)
+      const at = u32(i - 12) + u32(i - 8) * 2 ** 32, j = i - 20 - (here - 20 - at);
+      if (j >= 0 && j + 12 <= tail.length && sig(j, 6, 6) && at + 12 + u32(j + 4) + u32(j + 8) * 2 ** 32 === here - 20) return true;
+      continue;
+    }
+    if (u32(i + 16) + u32(i + 12) === here) return true; // directory offset + size = here
+  }
   return false;
 }

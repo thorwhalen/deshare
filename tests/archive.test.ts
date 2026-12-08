@@ -77,6 +77,49 @@ describe('expandZip hardening', () => {
       expect(await setup(() => full.slice(0, cut)).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     }
   });
+  it('a body cut short inside a stored inner zip is bad-response, not that zip\'s end record (review of #14)', async () => {
+    const inner = zipSync({ 'x.mp3': ID3 }, { level: 0 });
+    const outer = zipSync({ 'a.mp3': ID3, 'inner.zip': inner, 'b.mp3': new Uint8Array(400) }, { level: 0 });
+    // cut 10 bytes past the inner zip's end record: that record sits in the last 64 KB, but not at the end
+    const innerEnd = outer.findIndex((_, i) => outer[i] === 0x50 && outer[i + 1] === 0x4b && outer[i + 2] === 5 && outer[i + 3] === 6);
+    expect(innerEnd).toBeLessThan(outer.length - 22);
+    for (const cut of [outer.slice(0, innerEnd + 22 + 10), outer.slice(0, innerEnd + 22)]) { // past it, and exactly at its end
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('a body cut just after a stored inner zip64 archive is bad-response too', async () => {
+    // Python's zipfile: a.mp3, inner.zip (stored, with zip64 end records), b.mp3
+    const outer = Uint8Array.from(atob('UEsDBBQAAAAAALhxiF09HQ6QDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAAAAAFBLAwQUAAAAAAC4cYhdqMsKrMYAAADGAAAACQAAAGlubmVyLnppcFBLAwQUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAHgubXAzSUQzBAAAAAAAAAAAAABQSwECFAMUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAAAAAAAAAAAAgAEAAAAAeC5tcDNQSwYGLAAAAAAAAAAtAC0AAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAMwAAAAAAAAAxAAAAAAAAAFBLBgcAAAAAZAAAAAAAAAABAAAAUEsFBgAAAAABAAEAMwAAADEAAAAAAFBLAwQUAAAAAAC4cYhdrKZx0pQBAACUAQAABQAAAGIubXAzSUQzBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQSwECFAMUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAAAAAAAAAAAAgAEAAAAAYS5tcDNQSwECFAMUAAAAAAC4cYhdqMsKrMYAAADGAAAACQAAAAAAAAAAAAAAgAExAAAAaW5uZXIuemlwUEsBAhQDFAAAAAAAuHGIXaymcdKUAQAAlAEAAAUAAAAAAAAAAAAAAIABHgEAAGIubXAzUEsFBgAAAAADAAMAnQAAANUCAAAAAA=='), (c) => c.charCodeAt(0));
+    const innerEnd = outer.findIndex((_, i) => outer[i] === 0x50 && outer[i + 1] === 0x4b && outer[i + 2] === 5 && outer[i + 3] === 6);
+    expect(innerEnd).toBeLessThan(outer.length - 22);
+    expect((await setup(() => outer).ds.list(FOLDER)).map((e) => e.name).sort()).toEqual(['a.mp3', 'b.mp3', 'inner.zip']);
+    for (const cut of [outer.slice(0, innerEnd + 22), outer.slice(0, innerEnd + 22 + 10)]) {
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('a whole zip64 archive lists, with or without the longest comment, and its cuts are bad-response', async () => {
+    // Python's zipfile with ZIP_FILECOUNT_LIMIT = 0: a.mp3, zip64 end records
+    const z64 = Uint8Array.from(atob('UEsDBBQAAAAAAAAAIQDsOXYHDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAQIDBFBLAQIUAxQAAAAAAAAAIQDsOXYHDgAAAA4AAAAFAAAAAAAAAAAAAACAAQAAAABhLm1wM1BLBgYsAAAAAAAAAC0ALQAAAAAAAAAAAAEAAAAAAAAAAQAAAAAAAAAzAAAAAAAAADEAAAAAAAAAUEsGBwAAAABkAAAAAAAAAAEAAABQSwUGAAAAAAEAAQAzAAAAMQAAAAAA'), (c) => c.charCodeAt(0));
+    const commented = new Uint8Array(z64.length + 65_535); commented.set(z64);
+    commented[z64.length - 2] = 0xff; commented[z64.length - 1] = 0xff; // comment length 65,535, then the comment
+    for (const whole of [z64, commented]) {
+      expect((await setup(() => whole).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
+    }
+    for (const cut of [z64.slice(0, z64.length - 1), z64.slice(0, z64.length - 22), z64.slice(0, z64.length - 42), commented.slice(0, -1)]) {
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('a body cut after an inner zip64 whose locator lands on another inner zip64 record is bad-response', async () => {
+    // Python's zipfile: a.mp3, inner1.zip and inner2.zip (stored, zip64; inner2 padded so its locator's
+    // offset points at inner1's zip64 end record), b.mp3; cut right after inner2's end record
+    const cut = Uint8Array.from(atob('UEsDBBQAAAAAAAAAISjsOXYHDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAQIDBFBLAwQUAAAAAAAAACEoawxC3sYAAADGAAAACgAAAGlubmVyMS56aXBQSwMEFAAAAAAAAAAhKOw5dgcOAAAADgAAAAUAAAB4Lm1wM0lEMwQAAAAAAAABAgMEUEsBAhQDFAAAAAAAAAAhKOw5dgcOAAAADgAAAAUAAAAAAAAAAAAAAIABAAAAAHgubXAzUEsGBiwAAAAAAAAALQAtAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAADMAAAAAAAAAMQAAAAAAAABQSwYHAAAAAGQAAAAAAAAAAQAAAFBLBQYAAAAAAQABADMAAAAxAAAAAABQSwMEFAAAAAAAAAAhKN8drYgfAQAAHwEAAAoAAABpbm5lcjIuemlwUEsDBBQAAAAAAAAAIShG92zKZwAAAGcAAAAFAAAAeS5tcDNJRDMEAAAAAAAAAQIDBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUEsBAhQDFAAAAAAAAAAhKEb3bMpnAAAAZwAAAAUAAAAAAAAAAAAAAIABAAAAAHkubXAzUEsGBiwAAAAAAAAALQAtAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAADMAAAAAAAAAigAAAAAAAABQSwYHAAAAAL0AAAAAAAAAAQAAAFBLBQYAAAAAAQABADMAAACKAAAAAAA='), (c) => c.charCodeAt(0));
+    expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+  });
+  it('bytes after a zip\'s end record are allowed (as before #14)', async () => {
+    const full = zipSync({ 'a.mp3': ID3 }, { level: 0 });
+    const withTrailer = new Uint8Array(full.length + 3); withTrailer.set(full);
+    expect((await setup(() => withTrailer).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
+  });
   it('a repeated path keeps one entry (the last); a leading slash is dropped; an empty folder lists as none', async () => {
     const got = await setup(() => zipSync({ './a.mp3': new Uint8Array([1]), 'a.mp3': ID3, '/top.mp3': ID3 })).ds.list(FOLDER);
     expect(got.map((f) => [f.path, f.size])).toEqual([['a.mp3', ID3.length], ['top.mp3', ID3.length]]);

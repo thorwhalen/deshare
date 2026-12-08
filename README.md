@@ -93,7 +93,7 @@ A **Google browser key** is meant to ship in a page: create one in Google Cloud 
 Dropbox folders (and the legacy `dl.dropbox.com` host) answer a redirect with no CORS header, but the redirect's target on `*.dl.dropboxusercontent.com` allows any origin. `proxy: proxyRedirect('/api/redirect')` asks `GET /api/redirect?url=<share link>` for `{ "location": "https://…" }` and then reads that URL straight from the page (with `Range`, without cookies). The server must allow **only share hosts**, or it is an open redirector; it follows the share host's own redirects (Dropbox may hop within `www.dropbox.com` first) and stops at the first content-host target. The `url` parameter carries the link's `rlkey` and the `location` is a short-lived bearer URL: switch off or redact access logs for this route. A Cloudflare Worker:
 
 ```js
-const SHARE = new Set(['www.dropbox.com', 'dropbox.com']);
+const SHARE = new Set(['www.dropbox.com', 'dropbox.com', 'dl.dropbox.com']);
 const isContent = (u) => u.protocol === 'https:' && !u.port && u.hostname.endsWith('.dropboxusercontent.com');
 export default {
   async fetch(request) {
@@ -121,7 +121,7 @@ import httpx
 from fastapi import FastAPI, HTTPException
 
 app = FastAPI()  # add CORSMiddleware for your page's origin
-SHARE = {"www.dropbox.com", "dropbox.com"}
+SHARE = {"www.dropbox.com", "dropbox.com", "dl.dropbox.com"}
 
 def is_content(url: str) -> bool:
     p = urlparse(url)
