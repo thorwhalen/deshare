@@ -79,7 +79,7 @@ Measured on 2026-11-28 and 2026-12-04 (details and method: [docs/research/share-
 | Google Drive file | yes | with a **key**: directly through the Drive API; without: proxy | n/a |
 | Google Drive folder | n/a | n/a | with a **key**, directly (the Drive API answers CORS) |
 | Google Docs / Sheets | export links only | proxy | n/a |
-| OneDrive, SharePoint | recognised, refused (no measured rule yet) | | |
+| OneDrive, SharePoint | recognised, refused (measured: anonymous download needs sign-in) | | |
 | Any other URL | yes | directly if its host allows other pages; else the proxy, when one is set | n/a |
 
 A **proxy** is any endpoint that fetches a URL server-side and answers with CORS headers, passing `Range` on. `proxyVia(endpoint)` reads `https://x/y` as `endpoint?url=https%3A%2F%2Fx%2Fy`. The `proxy` option is a transport, `(url, init, fetch) => Promise<Response>`, so other shapes fit too: `proxyRedirect(endpoint)` is a redirect-only proxy (see below). Without a proxy (the default), a read that needs one fails with `needs-proxy` before any request is made. A key-signed read never goes through the proxy. In Node (the CLI, a server) there is no CORS, so nothing needs a proxy.
