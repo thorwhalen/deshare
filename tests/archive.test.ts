@@ -97,6 +97,18 @@ describe('expandZip hardening', () => {
       expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     }
   });
+  it('a whole zip64 archive lists, with or without the longest comment, and its cuts are bad-response', async () => {
+    // Python's zipfile with ZIP_FILECOUNT_LIMIT = 0: a.mp3, zip64 end records
+    const z64 = Uint8Array.from(atob('UEsDBBQAAAAAAAAAIQDsOXYHDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAQIDBFBLAQIUAxQAAAAAAAAAIQDsOXYHDgAAAA4AAAAFAAAAAAAAAAAAAACAAQAAAABhLm1wM1BLBgYsAAAAAAAAAC0ALQAAAAAAAAAAAAEAAAAAAAAAAQAAAAAAAAAzAAAAAAAAADEAAAAAAAAAUEsGBwAAAABkAAAAAAAAAAEAAABQSwUGAAAAAAEAAQAzAAAAMQAAAAAA'), (c) => c.charCodeAt(0));
+    const commented = new Uint8Array(z64.length + 65_535); commented.set(z64);
+    commented[z64.length - 2] = 0xff; commented[z64.length - 1] = 0xff; // comment length 65,535, then the comment
+    for (const whole of [z64, commented]) {
+      expect((await setup(() => whole).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
+    }
+    for (const cut of [z64.slice(0, z64.length - 1), z64.slice(0, z64.length - 22), z64.slice(0, z64.length - 42)]) {
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
   it('bytes after a zip\'s end record are allowed (as before #14)', async () => {
     const full = zipSync({ 'a.mp3': ID3 }, { level: 0 });
     const withTrailer = new Uint8Array(full.length + 3); withTrailer.set(full);
