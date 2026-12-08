@@ -133,8 +133,15 @@ function hasEndRecord(tail: Uint8Array, bodyLength: number): boolean {
   const sig = (i: number, a: number, b: number) => tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === a && tail[i + 3] === b;
   for (let i = tail.length - 22; i >= 0; i--) {
     if (!sig(i, 5, 6) || i + 22 + u16(i + 20) > tail.length) continue; // its comment must fit
-    if (i >= 20 && sig(i - 20, 6, 7)) return true; // zip64: its locator sits right before
-    if (u32(i + 16) + u32(i + 12) === bodyLength - (tail.length - i)) return true; // directory offset + size = here
+    const here = bodyLength - (tail.length - i); // where this record starts in the whole body
+    if (i >= 20 && sig(i - 20, 6, 7)) {
+      // zip64: the locator before it points at the zip64 end record, which must end right at the
+      // locator (an inner zip's locator counts from the inner zip's start, so it never does)
+      const at = u32(i - 12) + u32(i - 8) * 2 ** 32, j = i - 20 - (here - 20 - at);
+      if (j >= 0 && j + 12 <= tail.length && sig(j, 6, 6) && at + 12 + u32(j + 4) + u32(j + 8) * 2 ** 32 === here - 20) return true;
+      continue;
+    }
+    if (u32(i + 16) + u32(i + 12) === here) return true; // directory offset + size = here
   }
   return false;
 }

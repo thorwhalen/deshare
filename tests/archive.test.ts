@@ -87,7 +87,17 @@ describe('expandZip hardening', () => {
       expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     }
   });
-  it('a zip with a comment or bytes after its end record still lists', async () => {
+  it('a body cut just after a stored inner zip64 archive is bad-response too', async () => {
+    // Python's zipfile: a.mp3, inner.zip (stored, with zip64 end records), b.mp3
+    const outer = Uint8Array.from(atob('UEsDBBQAAAAAALhxiF09HQ6QDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAAAAAFBLAwQUAAAAAAC4cYhdqMsKrMYAAADGAAAACQAAAGlubmVyLnppcFBLAwQUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAHgubXAzSUQzBAAAAAAAAAAAAABQSwECFAMUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAAAAAAAAAAAAgAEAAAAAeC5tcDNQSwYGLAAAAAAAAAAtAC0AAAAAAAAAAAABAAAAAAAAAAEAAAAAAAAAMwAAAAAAAAAxAAAAAAAAAFBLBgcAAAAAZAAAAAAAAAABAAAAUEsFBgAAAAABAAEAMwAAADEAAAAAAFBLAwQUAAAAAAC4cYhdrKZx0pQBAACUAQAABQAAAGIubXAzSUQzBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABQSwECFAMUAAAAAAC4cYhdPR0OkA4AAAAOAAAABQAAAAAAAAAAAAAAgAEAAAAAYS5tcDNQSwECFAMUAAAAAAC4cYhdqMsKrMYAAADGAAAACQAAAAAAAAAAAAAAgAExAAAAaW5uZXIuemlwUEsBAhQDFAAAAAAAuHGIXaymcdKUAQAAlAEAAAUAAAAAAAAAAAAAAIABHgEAAGIubXAzUEsFBgAAAAADAAMAnQAAANUCAAAAAA=='), (c) => c.charCodeAt(0));
+    const innerEnd = outer.findIndex((_, i) => outer[i] === 0x50 && outer[i + 1] === 0x4b && outer[i + 2] === 5 && outer[i + 3] === 6);
+    expect(innerEnd).toBeLessThan(outer.length - 22);
+    expect((await setup(() => outer).ds.list(FOLDER)).map((e) => e.name).sort()).toEqual(['a.mp3', 'b.mp3', 'inner.zip']);
+    for (const cut of [outer.slice(0, innerEnd + 22), outer.slice(0, innerEnd + 22 + 10)]) {
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('bytes after a zip\'s end record are allowed (as before #14)', async () => {
     const full = zipSync({ 'a.mp3': ID3 }, { level: 0 });
     const withTrailer = new Uint8Array(full.length + 3); withTrailer.set(full);
     expect((await setup(() => withTrailer).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
