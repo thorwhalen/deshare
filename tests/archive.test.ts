@@ -105,9 +105,15 @@ describe('expandZip hardening', () => {
     for (const whole of [z64, commented]) {
       expect((await setup(() => whole).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
     }
-    for (const cut of [z64.slice(0, z64.length - 1), z64.slice(0, z64.length - 22), z64.slice(0, z64.length - 42)]) {
+    for (const cut of [z64.slice(0, z64.length - 1), z64.slice(0, z64.length - 22), z64.slice(0, z64.length - 42), commented.slice(0, -1)]) {
       expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     }
+  });
+  it('a body cut after an inner zip64 whose locator lands on another inner zip64 record is bad-response', async () => {
+    // Python's zipfile: a.mp3, inner1.zip and inner2.zip (stored, zip64; inner2 padded so its locator's
+    // offset points at inner1's zip64 end record), b.mp3; cut right after inner2's end record
+    const cut = Uint8Array.from(atob('UEsDBBQAAAAAAAAAISjsOXYHDgAAAA4AAAAFAAAAYS5tcDNJRDMEAAAAAAAAAQIDBFBLAwQUAAAAAAAAACEoawxC3sYAAADGAAAACgAAAGlubmVyMS56aXBQSwMEFAAAAAAAAAAhKOw5dgcOAAAADgAAAAUAAAB4Lm1wM0lEMwQAAAAAAAABAgMEUEsBAhQDFAAAAAAAAAAhKOw5dgcOAAAADgAAAAUAAAAAAAAAAAAAAIABAAAAAHgubXAzUEsGBiwAAAAAAAAALQAtAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAADMAAAAAAAAAMQAAAAAAAABQSwYHAAAAAGQAAAAAAAAAAQAAAFBLBQYAAAAAAQABADMAAAAxAAAAAABQSwMEFAAAAAAAAAAhKN8drYgfAQAAHwEAAAoAAABpbm5lcjIuemlwUEsDBBQAAAAAAAAAIShG92zKZwAAAGcAAAAFAAAAeS5tcDNJRDMEAAAAAAAAAQIDBAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAUEsBAhQDFAAAAAAAAAAhKEb3bMpnAAAAZwAAAAUAAAAAAAAAAAAAAIABAAAAAHkubXAzUEsGBiwAAAAAAAAALQAtAAAAAAAAAAAAAQAAAAAAAAABAAAAAAAAADMAAAAAAAAAigAAAAAAAABQSwYHAAAAAL0AAAAAAAAAAQAAAFBLBQYAAAAAAQABADMAAACKAAAAAAA='), (c) => c.charCodeAt(0));
+    expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
   });
   it('bytes after a zip\'s end record are allowed (as before #14)', async () => {
     const full = zipSync({ 'a.mp3': ID3 }, { level: 0 });
