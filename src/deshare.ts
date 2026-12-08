@@ -340,9 +340,21 @@ async function pump(
     }
     return out;
   };
-  // A stalled sink or sniffer must not outlive the caller's abort.
-  const abortable = <T>(p: void | Promise<T>): Promise<T | void> =>
-    !signal ? Promise.resolve(p) : Promise.race([p, new Promise<never>((_, reject) => { if (signal.aborted) reject(signal.reason); else signal.addEventListener('abort', () => reject(signal.reason), { once: true }); })]);
+  // A stalled sink or sniffer must not outlive the caller's abort. Its listener is removed
+  // as soon as the step settles: one per chunk would pile up on the caller's signal.
+  const abortable = async <T>(p: void | Promise<T>): Promise<T | void> => {
+    if (!signal) return p;
+    if (signal.aborted) throw signal.reason;
+    if (!p || typeof (p as Promise<T>).then !== 'function') return p;
+    return new Promise<T>((resolve, reject) => {
+      const onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+      (p as Promise<T>).then(
+        (v) => { signal.removeEventListener('abort', onAbort); resolve(v); },
+        (e: unknown) => { signal.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
+  };
   const release = async () => {
     await abortable(check(head()));
     checked = true;

@@ -131,6 +131,18 @@ describe('fetchMedia sink: failure paths', () => {
     expect(s.state.aborted).toBeDefined();
   });
 
+  it('leaves no abort listener per chunk on the caller\'s signal (review of #12)', async () => {
+    const ac = new AbortController();
+    let added = 0, removed = 0;
+    const add = ac.signal.addEventListener.bind(ac.signal), rm = ac.signal.removeEventListener.bind(ac.signal);
+    ac.signal.addEventListener = ((...a: Parameters<typeof add>) => { if (a[0] === 'abort') added++; return add(...a); }) as typeof add;
+    ac.signal.removeEventListener = ((...a: Parameters<typeof rm>) => { if (a[0] === 'abort') removed++; return rm(...a); }) as typeof rm;
+    const s = recordingSink();
+    const body = new Uint8Array(5000); body.set(ID3);
+    await createDeshare({ fetch: chunked(body, 10), browser: false }).fetchMedia(URL_, { sink: s.stream, signal: ac.signal });
+    expect(s.state.closed).toBe(true);
+    expect(added - removed).toBeLessThan(5);
+  });
   it('a throwing or malformed custom sniffer is a DeshareError', async () => {
     const ds = createDeshare({ fetch: chunked(ID3, 50), browser: false });
     const thrown = await ds.fetchMedia(URL_, { sniff: () => { throw new TypeError('boom'); } }).catch((e) => e);

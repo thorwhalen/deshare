@@ -120,8 +120,14 @@ export async function expandZip(
   return [...last.values()];
 }
 
-/** Whether the bytes hold a zip end-of-central-directory signature (`PK\x05\x06`). */
+/**
+ * Whether the bytes end with a zip end-of-central-directory record (`PK\x05\x06`): its
+ * comment must run exactly to the end, so the record of a stored inner zip, inside a body
+ * that was cut short, does not pass for the outer one.
+ */
 function hasEndRecord(tail: Uint8Array): boolean {
-  for (let i = tail.length - 22; i >= 0; i--) if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6) return true;
+  for (let i = tail.length - 22; i >= 0; i--) {
+    if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6 && i + 22 + (tail[i + 20]! | (tail[i + 21]! << 8)) === tail.length) return true;
+  }
   return false;
 }

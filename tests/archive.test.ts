@@ -77,6 +77,15 @@ describe('expandZip hardening', () => {
       expect(await setup(() => full.slice(0, cut)).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
     }
   });
+  it('a body cut short inside a stored inner zip is bad-response, not that zip\'s end record (review of #14)', async () => {
+    const inner = zipSync({ 'x.mp3': ID3 }, { level: 0 });
+    const outer = zipSync({ 'a.mp3': ID3, 'inner.zip': inner, 'b.mp3': new Uint8Array(400) }, { level: 0 });
+    // cut 10 bytes past the inner zip's end record: that record sits in the last 64 KB, but not at the end
+    const innerEnd = outer.findIndex((_, i) => outer[i] === 0x50 && outer[i + 1] === 0x4b && outer[i + 2] === 5 && outer[i + 3] === 6);
+    expect(innerEnd).toBeLessThan(outer.length - 22);
+    const cut = outer.slice(0, innerEnd + 22 + 10);
+    expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+  });
   it('a repeated path keeps one entry (the last); a leading slash is dropped; an empty folder lists as none', async () => {
     const got = await setup(() => zipSync({ './a.mp3': new Uint8Array([1]), 'a.mp3': ID3, '/top.mp3': ID3 })).ds.list(FOLDER);
     expect(got.map((f) => [f.path, f.size])).toEqual([['a.mp3', ID3.length], ['top.mp3', ID3.length]]);
