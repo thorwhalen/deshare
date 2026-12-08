@@ -115,19 +115,26 @@ export async function expandZip(
     await reader.cancel().catch(() => undefined);
     throw e;
   }
-  if (!hasEndRecord(tail)) throw new DeshareError('bad-response', 'The folder download ended early (the zip is cut short).', { provider });
+  if (!hasEndRecord(tail, read)) throw new DeshareError('bad-response', 'The folder download ended early (the zip is cut short).', { provider });
   const last = new Map(members.map((m) => [m.path, m]));
   return [...last.values()];
 }
 
 /**
- * Whether the bytes end with a zip end-of-central-directory record (`PK\x05\x06`): its
- * comment must run exactly to the end, so the record of a stored inner zip, inside a body
- * that was cut short, does not pass for the outer one.
+ * Whether `tail`, the last bytes of a body of `bodyLength` bytes, holds the zip's own
+ * end-of-central-directory record (`PK\x05\x06`): one whose central directory ends right
+ * where the record starts in the whole body. The record of a stored inner zip, inside a
+ * body cut short, counts its offsets from the inner zip's start, so it never matches; bytes
+ * after the real record (some servers add them) are allowed, as zip readers allow them.
  */
-function hasEndRecord(tail: Uint8Array): boolean {
+function hasEndRecord(tail: Uint8Array, bodyLength: number): boolean {
+  const u16 = (i: number) => tail[i]! | (tail[i + 1]! << 8);
+  const u32 = (i: number) => u16(i) + u16(i + 2) * 0x10000;
+  const sig = (i: number, a: number, b: number) => tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === a && tail[i + 3] === b;
   for (let i = tail.length - 22; i >= 0; i--) {
-    if (tail[i] === 0x50 && tail[i + 1] === 0x4b && tail[i + 2] === 5 && tail[i + 3] === 6 && i + 22 + (tail[i + 20]! | (tail[i + 21]! << 8)) === tail.length) return true;
+    if (!sig(i, 5, 6) || i + 22 + u16(i + 20) > tail.length) continue; // its comment must fit
+    if (i >= 20 && sig(i - 20, 6, 7)) return true; // zip64: its locator sits right before
+    if (u32(i + 16) + u32(i + 12) === bodyLength - (tail.length - i)) return true; // directory offset + size = here
   }
   return false;
 }

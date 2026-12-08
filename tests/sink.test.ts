@@ -143,6 +143,26 @@ describe('fetchMedia sink: failure paths', () => {
     expect(s.state.closed).toBe(true);
     expect(added - removed).toBeLessThan(5);
   });
+  it('an abort seen between chunks while the sink is slow leaves no unhandled rejection', async () => {
+    const ac = new AbortController();
+    let n = 0;
+    const body = new Uint8Array(5000); body.set(ID3);
+    const f = (async () => new Response(new ReadableStream<Uint8Array>({
+      pull(c) { n++; if (n === 5) ac.abort(new Error('stop')); if (n * 100 >= body.length) return c.close(); c.enqueue(body.slice((n - 1) * 100, n * 100)); },
+    }), { status: 200 })) as unknown as typeof fetch;
+    const sink = new WritableStream<Uint8Array>({ write: () => new Promise((r) => setTimeout(r, 30)) }, { highWaterMark: 1 });
+    const unhandled: unknown[] = [];
+    const note = (e: unknown) => void unhandled.push(e);
+    process.on('unhandledRejection', note);
+    try {
+      const err = await createDeshare({ fetch: f, browser: false }).fetchMedia(URL_, { sink, signal: ac.signal }).catch((e) => e);
+      expect(err.message).toBe('stop');
+      await new Promise((r) => setTimeout(r, 200));
+    } finally {
+      process.off('unhandledRejection', note);
+    }
+    expect(unhandled).toEqual([]);
+  });
   it('a throwing or malformed custom sniffer is a DeshareError', async () => {
     const ds = createDeshare({ fetch: chunked(ID3, 50), browser: false });
     const thrown = await ds.fetchMedia(URL_, { sniff: () => { throw new TypeError('boom'); } }).catch((e) => e);

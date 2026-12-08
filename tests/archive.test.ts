@@ -83,8 +83,14 @@ describe('expandZip hardening', () => {
     // cut 10 bytes past the inner zip's end record: that record sits in the last 64 KB, but not at the end
     const innerEnd = outer.findIndex((_, i) => outer[i] === 0x50 && outer[i + 1] === 0x4b && outer[i + 2] === 5 && outer[i + 3] === 6);
     expect(innerEnd).toBeLessThan(outer.length - 22);
-    const cut = outer.slice(0, innerEnd + 22 + 10);
-    expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    for (const cut of [outer.slice(0, innerEnd + 22 + 10), outer.slice(0, innerEnd + 22)]) { // past it, and exactly at its end
+      expect(await setup(() => cut).ds.list(FOLDER).catch((e) => e)).toMatchObject({ code: 'bad-response' });
+    }
+  });
+  it('a zip with a comment or bytes after its end record still lists', async () => {
+    const full = zipSync({ 'a.mp3': ID3 }, { level: 0 });
+    const withTrailer = new Uint8Array(full.length + 3); withTrailer.set(full);
+    expect((await setup(() => withTrailer).ds.list(FOLDER)).map((e) => e.name)).toEqual(['a.mp3']);
   });
   it('a repeated path keeps one entry (the last); a leading slash is dropped; an empty folder lists as none', async () => {
     const got = await setup(() => zipSync({ './a.mp3': new Uint8Array([1]), 'a.mp3': ID3, '/top.mp3': ID3 })).ds.list(FOLDER);

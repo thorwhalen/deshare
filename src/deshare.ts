@@ -344,8 +344,12 @@ async function pump(
   // as soon as the step settles: one per chunk would pile up on the caller's signal.
   const abortable = async <T>(p: void | Promise<T>): Promise<T | void> => {
     if (!signal) return p;
-    if (signal.aborted) throw signal.reason;
-    if (!p || typeof (p as Promise<T>).then !== 'function') return p;
+    const pending = !!p && typeof (p as Promise<T>).then === 'function';
+    if (signal.aborted) {
+      if (pending) (p as Promise<T>).then(undefined, () => undefined); // its own failure is not unhandled
+      throw signal.reason;
+    }
+    if (!pending) return p;
     return new Promise<T>((resolve, reject) => {
       const onAbort = () => reject(signal.reason);
       signal.addEventListener('abort', onAbort, { once: true });
