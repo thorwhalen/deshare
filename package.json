@@ -1,6 +1,6 @@
 {
   "name": "deshare",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Turn share links (Dropbox, Google Drive, plain media URLs) into what a web page can use: a URL a media element plays, a URL fetch() reads, a folder's files, or checked media bytes. Browser-first, honest about CORS: says when a proxy or an API key is needed, and why.",
   "author": "Thor Whalen",
   "license": "MIT",
