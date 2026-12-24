@@ -2,6 +2,7 @@
 /**
  * The deshare CLI: the same facade, in Node (where CORS does not apply, so no proxy is needed).
  * Every command prints JSON on stdout; a failure prints `{ "error": { code, message } }` and exits 1.
+ * A missing command or link prints the usage and exits 2.
  *
  *   deshare resolve <link>                    what the link is, what plays, what reads
  *   deshare name <link> [--key K]             the file's or folder's own name
@@ -20,7 +21,8 @@ function parse(argv: string[]) {
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a.startsWith('--')) {
+    if (a === '-h') flags.help = true;
+    else if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
       if (v !== undefined) flags[k] = v;
       else if (['flat', 'help'].includes(k)) flags[k] = true;
@@ -32,9 +34,10 @@ function parse(argv: string[]) {
 
 async function main(argv: string[]): Promise<number> {
   const { cmd, link, flags } = parse(argv);
-  if (!cmd || !link || flags.help) {
+  const help = Boolean(flags.help) || cmd === 'help';
+  if (help || !cmd || !link) {
     process.stderr.write(`${USAGE}\n`);
-    return cmd || flags.help ? 0 : 2;
+    return help ? 0 : 2;
   }
   const key = (typeof flags.key === 'string' && flags.key) || process.env.DESHARE_GOOGLE_KEY || process.env.GOOGLE_API_KEY || undefined;
   const ds = createDeshare({ keys: { google: key }, browser: false });

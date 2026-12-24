@@ -186,3 +186,140 @@ describe('http adapter: reading it right', () => {
     await expect(ds.inspect('https://ex.test/x', { signal: c.signal })).rejects.toBeTruthy();
   });
 });
+
+describe('http adapter: long feeds', () => {
+  const MB = 1024 ** 2;
+  const item = (n: number, pad: string) => `<item><title>Ep ${n}</title><description>${pad}</description><enclosure url="https://cdn.test/ep${n}.mp3" type="audio/mpeg"/></item>`;
+  /** A feed of `items` items of about 64 KB each, served in small chunks; `sent` counts the bytes handed out. */
+  const longFeed = (items: number, sent = { bytes: 0 }) => () => {
+    const pad = 'x'.repeat(64 * 1024);
+    const enc = new TextEncoder();
+    let n = -1;
+    const body = new ReadableStream<Uint8Array>({
+      pull(c) {
+        n++;
+        if (n > items) { c.enqueue(enc.encode('</channel></rss>')); c.close(); return; }
+        const bytes = enc.encode(n ? item(n, pad) : '<?xml version="1.0"?><rss><channel><title>Long</title>');
+        sent.bytes += bytes.length;
+        c.enqueue(bytes);
+      },
+    });
+    return new Response(body, { headers: { 'content-type': 'application/rss+xml' } });
+  };
+  it('a feed past 2 MiB is read to its end', async () => {
+    const { ds } = site({ 'https://ex.test/f': longFeed(50) });
+    const files = await ds.list('https://ex.test/f');
+    expect(files).toHaveLength(50);
+    expect(files.at(-1)).toMatchObject({ path: 'ep50.mp3', download: 'https://cdn.test/ep50.mp3' });
+    expect((await ds.inspect('https://ex.test/f')).reason).toContain('50 items');
+  });
+  it('a feed past the most that is read is too-large, not a part of it; inspect says so', async () => {
+    const sent = { bytes: 0 };
+    const page = '<html><head><link rel="alternate" type="application/rss+xml" href="/f"></head></html>';
+    const { ds } = site({ 'https://ex.test/f': longFeed(400, sent), 'https://ex.test/p': reply(page, 'text/html') });
+    await expect(ds.list('https://ex.test/f')).rejects.toMatchObject({ code: 'too-large', message: expect.stringContaining('16 MB') });
+    expect(sent.bytes).toBeLessThan(18 * MB);
+    await expect(ds.list('https://ex.test/p')).rejects.toMatchObject({ code: 'too-large' });
+    expect(await ds.inspect('https://ex.test/f')).toMatchObject({ kind: 'feed', name: 'Long', reason: expect.stringContaining('16 MB') });
+  });
+  it('a long prolog before the root, or one huge chunk, changes nothing', async () => {
+    const long = `<rss><!--${'c'.repeat(100_000)}--><channel>${Array.from({ length: 45 }, (_, i) => item(i, 'x'.repeat(64 * 1024))).join('')}</channel></rss>`;
+    const chunked = (text: string, size: number) => () => {
+      const bytes = new TextEncoder().encode(text);
+      let at = 0;
+      return new Response(new ReadableStream<Uint8Array>({ pull(c) { c.enqueue(bytes.slice(at, (at += size))); if (at >= bytes.length) c.close(); } }), { headers: { 'content-type': 'text/xml' } });
+    };
+    const { ds } = site({
+      'https://ex.test/f': chunked(`<!--${'c'.repeat(100_000)}-->${long}`, 64 * 1024),
+      'https://ex.test/big': chunked(`<rss>${' '.repeat(17 * MB)}</rss>`, 20 * MB),
+    });
+    expect(await ds.list('https://ex.test/f')).toHaveLength(45);
+    await expect(ds.list('https://ex.test/big')).rejects.toMatchObject({ code: 'too-large' });
+  });
+  it('is read by a runtime whose bodies do not stream', async () => {
+    const { ds } = site({ 'https://ex.test/f': () => Object.defineProperty(new Response(RSS, { headers: { 'content-type': 'text/xml' } }), 'body', { value: null }) });
+    expect(await ds.list('https://ex.test/f')).toHaveLength(3);
+  });
+  it('very many files in one item, or of one name, are read in a time that follows the length', async () => {
+    const t0 = performance.now();
+    const many = Array.from({ length: 100_000 }, (_, i) => `<enclosure url="${i}"/>`).join('');
+    expect(parseFeed(`<rss><item>${many}</item></rss>`, 'https://ex.test/')!.items[0]!.enclosures).toHaveLength(100_000);
+    const same = Array.from({ length: 30_000 }, (_, i) => `<item><enclosure url="/${i}/a.mp3"/></item>`).join('');
+    const { ds } = site({ 'https://ex.test/f': reply(`<rss>${same}</rss>`, 'text/xml') });
+    const files = await ds.list('https://ex.test/f');
+    expect(new Set(files.map((f) => f.path)).size).toBe(30_000);
+    expect(files.slice(0, 4).map((f) => f.path)).toEqual(['a.mp3', 'item-a.mp3', '2-a.mp3', '3-a.mp3']);
+    expect(performance.now() - t0).toBeLessThan(5000);
+  });
+  it('a long page that is no feed is still left after 2 MiB', async () => {
+    let sent = 0;
+    const chunk = new TextEncoder().encode('<p>' + 'y'.repeat(64 * 1024));
+    const page = () => new Response(new ReadableStream<Uint8Array>({ pull(c) { sent += chunk.length; c.enqueue(chunk); if (sent > 8 * MB) c.close(); } }), { headers: { 'content-type': 'text/html' } });
+    const { ds } = site({ 'https://ex.test/p': page });
+    expect((await ds.inspect('https://ex.test/p')).kind).toBe('file');
+    expect(sent).toBeLessThan(3 * MB);
+  });
+});
+
+describe('http adapter: character sets', () => {
+  const latin1 = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+  const feed = (declaration = '') => `${declaration}<rss><channel><title>Caf\u00e9</title></channel></rss>`;
+  const nameOf = async (body: Uint8Array, type: string) => (await site({ 'https://ex.test/f': () => new Response(body as BodyInit, { headers: { 'content-type': type } }) }).ds.inspect('https://ex.test/f')).name;
+  it('reads the one the header or the document declares', async () => {
+    expect(await nameOf(latin1(feed()), 'application/rss+xml; charset=ISO-8859-1')).toBe('Caf\u00e9');
+    expect(await nameOf(latin1(feed()), 'text/xml; charset="windows-1252"')).toBe('Caf\u00e9');
+    expect(await nameOf(latin1(feed('<?xml version="1.0" encoding="iso-8859-1"?>')), 'application/rss+xml')).toBe('Caf\u00e9');
+    expect(await nameOf(latin1(feed("<?xml version='1.0' encoding='iso-8859-1'?>")), '')).toBe('Caf\u00e9');
+  });
+  it('a byte-order mark says more than the header', async () => {
+    const utf16 = new Uint8Array([0xff, 0xfe, ...[...feed()].flatMap((c) => [c.charCodeAt(0) & 0xff, c.charCodeAt(0) >> 8])]);
+    expect(await nameOf(utf16, 'text/xml; charset=utf-8')).toBe('Caf\u00e9');
+    expect(await nameOf(new TextEncoder().encode('\ufeff' + feed()), 'text/xml; charset=iso-8859-1')).toBe('Caf\u00e9');
+  });
+  it('is UTF-8 when none is declared, or the name is unknown or cannot be true', async () => {
+    const utf8 = (s: string) => new TextEncoder().encode(s);
+    expect(await nameOf(utf8(feed()), 'text/xml')).toBe('Caf\u00e9');
+    expect(await nameOf(utf8(feed()), 'text/xml; charset=no-such-set')).toBe('Caf\u00e9');
+    expect(await nameOf(utf8(feed('<?xml version="1.0" encoding="UTF-16"?>')), 'text/xml')).toBe('Caf\u00e9');
+  });
+  it('does not believe a label the bytes contradict', async () => {
+    const utf8 = (s: string) => new TextEncoder().encode(s);
+    for (const type of ['text/xml; charset=utf-16', 'text/xml; charset=ISO-8859-1', 'text/xml; charset=us-ascii', 'text/xml']) {
+      expect(await nameOf(utf8(feed('<?xml version="1.0" encoding="us-ascii"?>')), type)).toBe('Caf\u00e9');
+    }
+    const bare = new Uint8Array([...feed()].flatMap((c) => [c.charCodeAt(0) & 0xff, c.charCodeAt(0) >> 8]));
+    expect(await nameOf(bare, 'text/xml; charset=utf-16le')).toBe('Caf\u00e9'); // UTF-16 without a mark, as labelled
+    const jis = '<rss><channel><title>\x1b$B$"\x1b(B</title></channel></rss>'; // all ASCII bytes, so valid UTF-8 too
+    expect(await nameOf(latin1(jis), 'text/xml; charset=iso-2022-jp')).toBe('\u3042');
+  });
+  it('reads a page in the set its meta tag names', async () => {
+    const page = '<html><head><meta charset="iso-8859-1"><link rel="alternate" type="application/rss+xml" href="/caf\u00e9.xml"></head></html>';
+    const { ds } = site({ 'https://ex.test/p': () => new Response(latin1(page) as BodyInit, { headers: { 'content-type': 'text/html' } }) });
+    expect((await ds.inspect('https://ex.test/p')).download).toBe('https://ex.test/caf%C3%A9.xml');
+  });
+});
+
+describe('what an HTTP status means', () => {
+  const codes = async (ask: (ds: ReturnType<typeof createDeshare>) => Promise<unknown>) => {
+    const out: Record<number, string> = {};
+    for (const status of [401, 403, 404, 410, 429, 500, 503]) {
+      const ds = createDeshare({ fetch: (async () => new Response('', { status })) as typeof fetch, browser: false });
+      out[status] = await ask(ds).then(() => 'ok', (e: { code: string }) => e.code);
+    }
+    return out;
+  };
+  const expected = { 401: 'refused', 403: 'refused', 404: 'not-found', 410: 'not-found', 429: 'refused', 500: 'bad-response', 503: 'bad-response' };
+  it('is the same for a file, a feed, a folder zip and a Dropbox name', async () => {
+    const folder = 'https://www.dropbox.com/scl/fo/a/b?rlkey=x&dl=0';
+    expect(await codes((ds) => ds.fetchMedia('https://ex.test/a.mp3'))).toEqual(expected);
+    expect(await codes((ds) => ds.list('https://ex.test/feed'))).toEqual(expected);
+    expect(await codes((ds) => ds.list(folder))).toEqual(expected);
+    expect(await codes((ds) => ds.name(folder))).toEqual(expected);
+    expect(await codes((ds) => ds.fetchMedia('https://drive.google.com/file/d/1AbCdEfGhIjK/view'))).toEqual(expected);
+  });
+  it('asks whether the link is shared only when that can be the reason', async () => {
+    const message = (status: number) => createDeshare({ fetch: (async () => new Response('', { status })) as typeof fetch, browser: false }).name('https://www.dropbox.com/scl/fo/a/b?rlkey=x').catch((e: Error) => e.message);
+    expect(await message(404)).toContain('is it shared');
+    expect(await message(500)).not.toContain('is it shared');
+  });
+});

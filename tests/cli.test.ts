@@ -1,5 +1,5 @@
 /** The one-command test: the built CLI resolves a pasted link, offline (run `npm run build` first). */
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -18,5 +18,14 @@ describe.skipIf(!existsSync(CLI))('cli', () => {
       out = (e as { stdout: string }).stdout;
     }
     expect(JSON.parse(out).error.code).toBe('unsupported');
+  });
+  it('a missing link prints the usage and exits 2; asking for help exits 0', () => {
+    const exit = (...args: string[]) => {
+      const { status, stderr } = spawnSync('node', [CLI, ...args], { encoding: 'utf8' });
+      expect(stderr).toContain('usage: deshare');
+      return status;
+    };
+    expect([exit(), exit('fetch'), exit('resolve', '--key', 'K')]).toEqual([2, 2, 2]);
+    expect([exit('--help'), exit('fetch', '--help'), exit('help'), exit('-h'), exit('fetch', '-h')]).toEqual([0, 0, 0, 0, 0]);
   });
 });

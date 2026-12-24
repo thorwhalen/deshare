@@ -18,14 +18,15 @@
 import type { Adapter, Context, Resolved } from '../types';
 import { DeshareError } from '../types';
 import { lastSegment, onHost, setQueryParam } from '../urls';
-import { filenameOf } from '../http';
+import { codeOfStatus, filenameOf } from '../http';
 
 const DROPBOX_HOSTS = ['dropbox.com', 'www.dropbox.com'];
 /** Hosts that serve the bytes themselves (and allow any origin). */
 const CONTENT_HOSTS = ['dl.dropboxusercontent.com', 'www.dropboxusercontent.com'];
 const FILE_PATHS = ['/scl/fi/', '/s/'];
+/** Dropbox's own files (its installers, the site's assets): plain addresses, nobody's share. */
+const OWN_FILES = /^\/(download$|static\/)/;
 const FOLDER_PATHS = ['/scl/fo/', '/sh/'];
-const SHARE_NAMESPACES = ['/scl/', '/s/', '/sh/'];
 
 const NEEDS_PROXY =
   'Dropbox answers a share link with a redirect that other web pages may not follow (no CORS header), so reading its bytes from a page needs a proxy.';
@@ -70,13 +71,12 @@ function resolveDropbox(url: URL, { input }: { input: string }): Resolved | unde
         : `A Dropbox folder link downloads as one zip of the whole folder; its files have no links of their own. ${NEEDS_PROXY}`,
     };
   }
-  if (SHARE_NAMESPACES.some((p) => path.startsWith(p))) {
-    return {
-      input, provider: 'dropbox', kind: 'unknown', read: 'none', downloadEndpoint: false,
-      reason: 'This Dropbox link is not a file (/scl/fi/, /s/) or folder (/scl/fo/, /sh/) share link.',
-    };
-  }
-  return undefined;
+  if (OWN_FILES.test(path)) return undefined;
+  // Anything else on these hosts (the home page, a file request, a new share form) is a web page, not a file.
+  return {
+    input, provider: 'dropbox', kind: 'unknown', read: 'none', downloadEndpoint: false,
+    reason: 'This Dropbox link is not a file (/scl/fi/, /s/) or folder (/scl/fo/, /sh/) share link.',
+  };
 }
 
 /** The shared file's or folder's name, from the download's `Content-Disposition` (only the headers are read). */
@@ -90,7 +90,8 @@ async function dropboxName(link: Resolved, ctx: Context, { signal }: { signal?: 
   try {
     const res = await ctx.read(link, { signal: controller.signal });
     controller.abort(); // the headers are all we need: never download the folder for its name
-    if (!res.ok) throw new DeshareError(res.status === 404 ? 'not-found' : 'refused', `Dropbox answered ${res.status} for this link (is it shared with anyone who has it?).`, { provider: 'dropbox', status: res.status });
+    const code = codeOfStatus(res.status);
+    if (!res.ok) throw new DeshareError(code, `Dropbox answered ${res.status} for this link${code === 'bad-response' ? '' : ' (is it shared with anyone who has it?)'}.`, { provider: 'dropbox', status: res.status });
     const name = filenameOf(res.headers);
     return name ? strip(name) : link.kind === 'archive' ? 'Dropbox folder' : 'Dropbox file';
   } finally {

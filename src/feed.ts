@@ -160,6 +160,7 @@ export function parseFeed(body: string, base?: string): Feed | undefined {
   const feed: Feed = { items: [] };
   let root = '';
   let item: FeedItem | undefined;
+  let urls = new Set<string>(); // the item's enclosures so far
   // the element whose text is being collected
   let want: { key: 'title' | 'link' | 'date' | 'chTitle'; buf: string; depth: number } | undefined;
   let depth = 0;
@@ -178,7 +179,9 @@ export function parseFeed(body: string, base?: string): Feed | undefined {
   const addEnclosure = (a: Record<string, string>, urlKey: string) => {
     if (!item) return;
     const url = httpUrl(a[urlKey], base);
-    if (url && !item.enclosures.some((e) => e.url === url)) item.enclosures.push({ url, type: a.type || undefined, length: a.length && Number(a.length) > 0 ? Number(a.length) : undefined });
+    if (!url || urls.has(url)) return;
+    urls.add(url);
+    item.enclosures.push({ url, type: a.type || undefined, length: a.length && Number(a.length) > 0 ? Number(a.length) : undefined });
   };
   for (const tok of scan(body)) {
     if (!root) {
@@ -201,7 +204,7 @@ export function parseFeed(body: string, base?: string): Feed | undefined {
     if (tok.selfClosing) depth--;
     if (name === 'item' || name === 'entry') {
       finish();
-      if (!item) { item = { enclosures: [] }; itemDepth = here; }
+      if (!item) { item = { enclosures: [] }; urls = new Set(); itemDepth = here; }
       if (tok.selfClosing && item && here === itemDepth) { feed.items.push(item); item = undefined; }
       continue;
     }

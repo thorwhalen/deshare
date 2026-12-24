@@ -30,10 +30,16 @@ const WORKSPACE_HOST = 'docs.google.com';
 const API_HOST = 'www.googleapis.com';
 const ID = /^[\w-]{10,}$/;
 
+/** The account's domain that older links of an organisation carry in front: `/a/example.com/file/d/...`. */
+const DOMAIN_PREFIX = /^\/a\/[^/]+(?=\/)/;
+/** The one form that is neither a share link nor a page: a file's picture, served as an image. */
+const THUMBNAIL_PATH = /^\/(?:u\/\d+\/)?thumbnail\/?$/;
 const FILE_PATH = /^\/(?:u\/\d+\/)?file\/d\/([\w-]+)/;
 const FOLDER_PATH = /^\/drive\/(?:u\/\d+\/)?(?:mobile\/)?folders\/([\w-]+)/;
-const OPEN_PATH = /^\/(?:u\/\d+\/)?open$/;
-const DIRECT_PATH = /^\/(?:u\/\d+\/)?(?:uc|download)$/;
+/** The folder forms that carry the id in the query, old and embedded. */
+const FOLDER_VIEW = /\/(?:embedded)?folderview\/?$/;
+const OPEN_PATH = /^\/(?:u\/\d+\/)?open\/?$/;
+const DIRECT_PATH = /^\/(?:u\/\d+\/)?(?:uc|download)\/?$/;
 const API_FILE_PATH = /^\/drive\/v3\/files\/([\w-]+)$/;
 const WORKSPACE_APP = /^\/(document|spreadsheets|presentation|forms|drawings)\/(?:u\/\d+\/)?d\/(e\/)?([\w-]+)/;
 const WORKSPACE_DIRECT = /\/(?:export|pub[a-z]*|gviz)(?:\/|$)/;
@@ -92,19 +98,22 @@ function resolveDrive(url: URL, { keys, input }: { keys: Keys; input: string }):
   }
   if (!DRIVE_HOSTS.includes(host)) return undefined;
 
-  const folder = FOLDER_PATH.exec(url.pathname)?.[1] ?? (url.pathname.endsWith('/embeddedfolderview') ? q.get('id') : null);
+  const path = url.pathname.replace(DOMAIN_PREFIX, '');
+  const folder = FOLDER_PATH.exec(path)?.[1] ?? (FOLDER_VIEW.test(path) ? q.get('id') : null);
   if (folder) {
     if (!ID.test(folder)) return { input, provider: 'gdrive', kind: 'unknown', read: 'none', downloadEndpoint: false, reason: 'This Google Drive link does not name a folder.' };
     return folderLink(input, folder, keys, resourceKey);
   }
-  const fileId = FILE_PATH.exec(url.pathname)?.[1] ?? (DIRECT_PATH.test(url.pathname) ? q.get('id') : null);
+  const fileId = FILE_PATH.exec(path)?.[1] ?? (DIRECT_PATH.test(path) ? q.get('id') : null);
   if (fileId && ID.test(fileId)) return fileLink(input, fileId, keys, resourceKey);
-  const openId = OPEN_PATH.test(url.pathname) ? q.get('id') : null;
+  const openId = OPEN_PATH.test(path) ? q.get('id') : null;
   if (openId && ID.test(openId)) {
     // `open?id=` names a file or a folder alike: only Drive can say which (`inspect`).
     return { input, provider: 'gdrive', kind: 'unknown', id: openId, resourceKey, read: keys.google ? 'key' : 'none', downloadEndpoint: false, reason: 'This Google Drive link may be a file or a folder: Drive says which when asked (inspect).' };
   }
-  return undefined;
+  if (THUMBNAIL_PATH.test(path)) return undefined;
+  // Anything else on these hosts (My Drive, a search, a sign-in) is a web page, not a file.
+  return { input, provider: 'gdrive', kind: 'unknown', read: 'none', downloadEndpoint: false, reason: 'This Google Drive address is a web page, not a share link to a file (/file/d/…) or a folder (/drive/folders/…).' };
 }
 
 function signDrive(url: string, use: Use, target: { id?: string; resourceKey?: string }, keys: Keys): { url: string; headers?: Record<string, string> } {
@@ -146,7 +155,7 @@ async function driveRefusal(res: Response): Promise<DeshareError> {
   const code = codes.find((c) => c in REASONS);
   const opts = { provider: 'gdrive', status: res.status };
   if (code) return new DeshareError(code === 'notFound' ? 'not-found' : 'refused', `Google Drive refused: ${REASONS[code]}.`, opts);
-  if (res.status === 404) return new DeshareError('not-found', `Google Drive refused: ${REASONS.notFound}.`, opts);
+  if (res.status === 404 || res.status === 410) return new DeshareError('not-found', `Google Drive refused: ${REASONS.notFound}.`, opts);
   if ([400, 401, 403, 429].includes(res.status)) return new DeshareError('refused', 'Google Drive refused (is it shared with anyone who has the link, and may the key read Drive?).', opts);
   return new DeshareError('bad-response', `Google Drive answered ${res.status}.`, opts);
 }
@@ -183,7 +192,7 @@ async function driveName(link: Resolved, ctx: Context, { signal }: { signal?: Ab
 
 async function driveList(link: Resolved, ctx: Context, { recursive = true, signal }: ListOptions): Promise<Entry[]> {
   const folder = link.kind === 'unknown' ? await driveInspect(link, ctx, { signal }) : link;
-  if (folder.kind !== 'folder' || !folder.id) throw new DeshareError('unsupported', 'Only a Google Drive folder link can be listed.', { provider: 'gdrive' });
+  if (folder.kind !== 'folder' || !folder.id) throw new DeshareError('unsupported', (folder.kind === 'unknown' && folder.reason) || 'Only a Google Drive folder link can be listed.', { provider: 'gdrive' });
   const out: Entry[] = [];
   const seen = new Set<string>();
   const walk = async (folderId: string, resourceKey: string | undefined, prefix: string): Promise<void> => {
