@@ -22,6 +22,8 @@ import { request } from '../http';
 import { onHost } from '../urls';
 
 const HOSTS = ['icloud.com', 'www.icloud.com'];
+/** Hosts whose every address is a web page (a published calendar, say, is a file on another subdomain). */
+const PAGE_HOSTS = [...HOSTS, 'share.icloud.com'];
 const ROUTE = /^\/iclouddrive\/([A-Za-z0-9_-]+)\/?$/i;
 const RESOLVE_URL = 'https://ckdatabasews.icloud.com/database/1/com.apple.cloudkit/production/public/records/resolve';
 const FOLDER_REASON = 'This iCloud Drive link is a folder: Apple lists a shared folder only to a signed-in account, so its files cannot be reached from here. Share one file for a link to it.';
@@ -34,9 +36,13 @@ interface CloudKitResolved {
 }
 
 function resolveICloud(url: URL, { input }: { input: string }): Resolved | undefined {
-  if (!HOSTS.some((h) => onHost(url.hostname.toLowerCase(), h))) return undefined;
+  const host = url.hostname.toLowerCase();
+  if (!HOSTS.some((h) => onHost(host, h))) return undefined;
   const id = ROUTE.exec(url.pathname)?.[1];
-  if (!id) return undefined;
+  if (!id) {
+    if (!PAGE_HOSTS.includes(host)) return undefined;
+    return { input, provider: 'icloud', kind: 'unknown', read: 'none', downloadEndpoint: false, reason: 'This iCloud address is a web page, not an iCloud Drive share link (/iclouddrive/…).' };
+  }
   const hint = url.hash.length > 1 ? safeDecode(url.hash.slice(1)) : undefined;
   return {
     input, provider: 'icloud', kind: 'unknown', id, name: hint, read: 'direct', downloadEndpoint: true,
@@ -77,7 +83,7 @@ const pathName = (name: string | undefined) => (!name || name === '.' || name ==
  */
 async function icloudLocate(link: Resolved, ctx: Context, { signal }: { signal?: AbortSignal }): Promise<{ play: string; download: string; name?: string; read: 'direct' }> {
   const provider = 'icloud';
-  if (!link.id) throw new DeshareError('unsupported', 'This iCloud link carries no share id.', { provider });
+  if (!link.id) throw new DeshareError('unsupported', link.reason ?? 'This iCloud link carries no share id.', { provider });
   const res = await request(
     ctx.fetch,
     RESOLVE_URL,

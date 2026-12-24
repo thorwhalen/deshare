@@ -31,8 +31,12 @@ describe('iCloud Drive: resolve (pure)', () => {
   it('accepts any letter case and a trailing slash', () => {
     expect(resolve('https://www.icloud.com/iCloudDrive/abc123/').provider).toBe('icloud');
   });
-  it('leaves other icloud.com pages to the plain URL adapter', () => {
-    expect(resolve('https://www.icloud.com/photos/').provider).not.toBe('icloud');
+  it('refuses other icloud.com pages, with a reason; a published calendar is a file', async () => {
+    for (const page of ['https://www.icloud.com/photos/', 'https://share.icloud.com/photos/0abc']) {
+      expect(resolve(page)).toMatchObject({ provider: 'icloud', kind: 'unknown', read: 'none', reason: expect.stringContaining('web page') });
+      await expect(createDeshare().play(page)).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('web page') });
+    }
+    expect(resolve('https://p01-caldav.icloud.com/published/2/abc').provider).toBe('http');
   });
   it('redacts the share id', () => {
     expect(redact(LINK)).not.toContain('0abcDEF_ghi');

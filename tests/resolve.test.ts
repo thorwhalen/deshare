@@ -42,9 +42,13 @@ describe('resolve: Dropbox', () => {
     const pasted = "https://WWW.dropbox.com:443/scl/fi/a/it's mine.mp3?rlkey=x";
     expect(resolve(`  ${pasted} `).input).toBe(pasted);
   });
-  it('an unknown share form says so; a non-share Dropbox page is a plain URL', () => {
+  it('an unknown share form, or another page of Dropbox, says it is not a share link', () => {
     expect(resolve('https://www.dropbox.com/scl/xx/a')).toMatchObject({ provider: 'dropbox', kind: 'unknown', read: 'none' });
-    expect(resolve('https://www.dropbox.com/home').provider).toBe('http');
+    for (const page of ['https://www.dropbox.com/home', 'https://dropbox.com/', 'https://www.dropbox.com/request/abc']) {
+      const r = resolve(page);
+      expect(r).toMatchObject({ provider: 'dropbox', kind: 'unknown', read: 'none', reason: expect.stringContaining('share link') });
+      expect(r.play ?? r.download).toBeUndefined();
+    }
   });
 });
 
@@ -76,6 +80,19 @@ describe('resolve: Google Drive', () => {
   it('account-indexed Workspace links and published pages', () => {
     expect(resolve('https://docs.google.com/document/u/0/d/1DoCiDxxxxxx/edit')).toMatchObject({ provider: 'gdrive', kind: 'document', id: '1DoCiDxxxxxx' });
     expect(resolve('https://docs.google.com/document/d/e/2PACX-1vAbCdEf/pub')).toMatchObject({ kind: 'file', id: undefined, downloadEndpoint: false });
+  });
+  it('a link that carries the account domain names the same file or folder', () => {
+    expect(resolve('https://drive.google.com/a/example.com/file/d/1AbCdEfGhIjK/view')).toMatchObject({ kind: 'file', id: '1AbCdEfGhIjK' });
+    expect(resolve('https://drive.google.com/a/example.com/uc?id=1AbCdEfGhIjK').kind).toBe('file');
+    expect(resolve('https://drive.google.com/a/example.com/open?id=1AbCdEfGhIjK')).toMatchObject({ kind: 'unknown', id: '1AbCdEfGhIjK' });
+    expect(resolve('https://drive.google.com/a/example.com/drive/folders/1FoLdErIdXyZ').kind).toBe('folder');
+  });
+  it('another page of Google Drive is refused, with a reason; a thumbnail is still an image', async () => {
+    for (const page of ['https://drive.google.com/drive/my-drive', 'https://drive.google.com/', 'https://drive.google.com/file/d/short/view', 'https://drive.google.com/a/example.com/']) {
+      expect(resolve(page)).toMatchObject({ provider: 'gdrive', kind: 'unknown', read: 'none', reason: expect.stringContaining('web page') });
+      await expect(createDeshare({ keys: { google: 'K' } }).fetchMedia(page)).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('web page') });
+    }
+    expect(resolve('https://drive.google.com/thumbnail?id=1AbCdEfGhIjK&sz=w400')).toMatchObject({ provider: 'http', read: 'direct' });
   });
   it('a folder: listable with a key, read none without', () => {
     const link = 'https://drive.google.com/drive/u/0/folders/1FoLdErIdXyZ?usp=sharing';

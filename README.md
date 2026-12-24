@@ -41,7 +41,7 @@ The bytes decide: a file is accepted by its magic numbers, and the declared type
 
 ### Feeds and oEmbed
 
-A plain address is known by its content, so `await ds.inspect(url)` reads it (through the proxy in a page: most feeds refuse CORS) and says what it is: `kind: 'feed'` for an RSS or Atom feed, or a page that advertises one; `kind: 'embed'` with `embed.iframeSrc` for an oEmbed player (show it in a sandboxed iframe, never inject `embed.html`); a plain file for an oEmbed photo. `await ds.list(feedUrl)` yields the feed's enclosures as entries (`play`, `download`, `type`, `size`, `modified`), which `playUrl` and `fetchMedia` take like any other. An address that is none of these comes back unchanged, and a media body is never read for this.
+A plain address is known by its content, so `await ds.inspect(url)` reads it (through the proxy in a page: most feeds refuse CORS) and says what it is: `kind: 'feed'` for an RSS or Atom feed, or a page that advertises one; `kind: 'embed'` with `embed.iframeSrc` for an oEmbed player (show it in a sandboxed iframe, never inject `embed.html`); a plain file for an oEmbed photo. `await ds.list(feedUrl)` yields the feed's enclosures as entries (`play`, `download`, `type`, `size`, `modified`), which `playUrl` and `fetchMedia` take like any other. An address that is none of these comes back unchanged, and a media body is never read for this. Text is read in the character set its header or the document declares, else as UTF-8. A feed is read up to 16 MB; listing a longer one is `too-large`, never a part of it.
 
 ### Large files and richer sniffing
 
@@ -155,7 +155,7 @@ npx deshare list '<drive folder link>' --key "$KEY" [--flat]
 npx deshare fetch '<link>' --out song.mp3 [--accept audio,video|any] [--max-bytes N]
 ```
 
-Output is JSON; a failure is `{"error": {"code", "message"}}` with exit code 1. `--key` defaults to `$DESHARE_GOOGLE_KEY`, then `$GOOGLE_API_KEY`.
+Output is JSON; a failure is `{"error": {"code", "message"}}` with exit code 1, and a missing command or link prints the usage with exit code 2. `--key` defaults to `$DESHARE_GOOGLE_KEY`, then `$GOOGLE_API_KEY`.
 
 ## Adding a provider
 

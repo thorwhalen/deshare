@@ -12,7 +12,7 @@
  * ```
  */
 import { defaultAdapters } from './adapters';
-import { filenameOf, isAttachment, request, throwIfAborted } from './http';
+import { codeOfStatus, filenameOf, isAttachment, request, throwIfAborted } from './http';
 import { familyOf, sniff as defaultSniff, type MediaFamily, type Sniffed } from './sniff';
 import type { Adapter, AsyncOptions, Context, Entry, Keys, ListOptions, Proxy, Resolved } from './types';
 import { DeshareError } from './types';
@@ -208,7 +208,7 @@ export function createDeshare({
     if (!res.ok) {
       const a = adapterFor(r.provider);
       if (a?.refusal) throw await a.refusal(res);
-      throw new DeshareError(res.status === 404 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response', `The folder download answered ${res.status} (is it shared with anyone who has the link?).`, { provider: r.provider, status: res.status });
+      throw new DeshareError(codeOfStatus(res.status), `The folder download answered ${res.status} (is it shared with anyone who has the link?).`, { provider: r.provider, status: res.status });
     }
     const members = await expandZip(res, { maxBytes: maxArchiveBytes, provider: r.provider, signal });
     const id = `zip-${++archiveCount}-${Math.random().toString(36).slice(2, 8)}`;
@@ -250,7 +250,7 @@ export function createDeshare({
       } else res = await read(r, { signal });
       if (!res.ok) {
         if (a?.refusal) throw await a.refusal(res);
-        const code = res.status === 404 || res.status === 410 ? 'not-found' : [401, 403, 429].includes(res.status) ? 'refused' : 'bad-response';
+        const code = codeOfStatus(res.status);
         throw new DeshareError(code, `${redact(r.download!)} answered ${res.status}${code === 'refused' ? ' (is it shared with anyone who has the link?)' : ''}.`, { provider, status: res.status });
       }
       const declared = Number(res.headers.get('content-length') ?? 0);
