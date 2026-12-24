@@ -208,7 +208,8 @@ export function createDeshare({
     if (!res.ok) {
       const a = adapterFor(r.provider);
       if (a?.refusal) throw await a.refusal(res);
-      throw new DeshareError(codeOfStatus(res.status), `The folder download answered ${res.status} (is it shared with anyone who has the link?).`, { provider: r.provider, status: res.status });
+      const code = codeOfStatus(res.status);
+      throw new DeshareError(code, `The folder download answered ${res.status}${code === 'bad-response' ? '' : ' (is it shared with anyone who has the link?)'}.`, { provider: r.provider, status: res.status });
     }
     const members = await expandZip(res, { maxBytes: maxArchiveBytes, provider: r.provider, signal });
     const id = `zip-${++archiveCount}-${Math.random().toString(36).slice(2, 8)}`;

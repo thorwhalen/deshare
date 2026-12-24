@@ -21,8 +21,6 @@ import { lastSegment, redact } from '../urls';
 const PAGE_BYTES = 2 * 1024 ** 2;
 /** The most of a feed that is read (16 MiB: years of daily episodes with long notes). */
 const FEED_BYTES = 16 * 1024 ** 2;
-/** How much of a long body is looked at to tell whether it is a feed. */
-const ROOT_BYTES = 64 * 1024;
 /** Content types worth reading as text; anything else (media, zip) is a file, not a page. A missing or generic type is read only if the bytes look like markup or JSON. */
 const READABLE = /^(text\/|application\/(xml|json|rss\+xml|atom\+xml|xhtml\+xml|[\w.+-]*\+(xml|json)))/i;
 const GENERIC = /^(application\/octet-stream|binary\/octet-stream)?$/i;
@@ -54,15 +52,20 @@ async function readPage(target: Pick<Resolved, 'provider' | 'download' | 'read' 
   }
   const generic = GENERIC.test(type);
   if (!generic && !READABLE.test(type)) { await res.body?.cancel().catch(() => undefined); return undefined; }
-  const reader = (res.body ?? new Response(await res.arrayBuffer()).body)?.getReader();
+  const reader = res.body?.getReader();
+  let whole = reader ? undefined : new Uint8Array(await res.arrayBuffer()); // a runtime without streaming bodies
+  const next = async (): Promise<Uint8Array | undefined> => {
+    if (reader) return (await reader.read()).value;
+    const value = whole;
+    whole = undefined;
+    return value;
+  };
   const decode = (bytes: Uint8Array) => textDecoderOf(contentType, bytes).decode(bytes);
   const chunks: Uint8Array[] = [];
   let got = 0;
   let limit = PAGE_BYTES;
   let cut = false;
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
+  for (let value = await next(); value; value = await next()) {
     if (!value.byteLength) continue;
     if (got >= limit) { cut = true; break; }
     if (!got) {
@@ -70,7 +73,7 @@ async function readPage(target: Pick<Resolved, 'provider' | 'download' | 'read' 
       const head = value.subarray(0, 64);
       const { family } = sniff(head);
       if ((family !== 'unknown' && family !== 'text' && family !== 'html') || (generic && !looksLikeMarkup(decode(head)))) {
-        await reader.cancel().catch(() => undefined);
+        await reader?.cancel().catch(() => undefined);
         return undefined;
       }
     }
@@ -78,9 +81,10 @@ async function readPage(target: Pick<Resolved, 'provider' | 'download' | 'read' 
     got += value.byteLength;
     if (got >= limit && limit === PAGE_BYTES) {
       // a feed is read on: every item counts. Of a page, what matters is at the top.
-      if (!parseFeed(decode(joined(chunks).subarray(0, ROOT_BYTES)))) { cut = true; break; }
+      if (!parseFeed(decode(joined(chunks)))) { cut = true; break; }
       limit = FEED_BYTES;
     }
+    if (got > limit) { cut = true; break; }
   }
   if (cut) await reader?.cancel().catch(() => undefined);
   return { text: decode(joined(chunks)), type, cut };
@@ -163,12 +167,17 @@ async function httpList(link: Resolved, ctx: Context, { signal }: ListOptions): 
   if (found.cut) throw new DeshareError('too-large', TOO_LONG, { provider: 'http' });
   const entries: Entry[] = [];
   const taken = new Set<string>();
+  const counters = new Map<string, number>(); // the next number to try for a name
   for (const item of found.feed.items) {
     for (const e of item.enclosures) {
       const base = enclosureName(e, item.title);
       let name = base;
       if (taken.has(name)) name = `${(item.published ?? '').slice(0, 10) || 'item'}-${base}`;
-      for (let n = 2; taken.has(name); n++) name = `${n}-${base}`;
+      while (taken.has(name)) {
+        const n = counters.get(base) ?? 2;
+        counters.set(base, n + 1);
+        name = `${n}-${base}`;
+      }
       taken.add(name);
       entries.push({ provider: 'http', path: name, name, size: e.length, modified: item.published, type: e.type, play: e.url, download: e.url, read: 'direct' });
     }

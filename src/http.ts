@@ -40,21 +40,34 @@ function decoderFor(label: string | undefined): TextDecoder | undefined {
   }
 }
 
+/** Bytes above ASCII that are all valid UTF-8 (the last character may be cut): text in another set almost never is. */
+function isUtf8(bytes: Uint8Array): boolean {
+  if (!bytes.some((b) => b >= 0x80)) return false;
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(bytes, { stream: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
- * The decoder of a text body, from its `Content-Type` and its first bytes. The order is the usual one:
- * a byte-order mark, the header's `charset`, the document's own declaration, else UTF-8.
+ * The decoder of a text body: by its byte-order mark, else by the `charset` of its `Content-Type`,
+ * else by the document's own declaration, else UTF-8. A label the bytes contradict is not believed:
+ * UTF-8 text is often served under another name.
  */
-export function textDecoderOf(contentType: string, head: Uint8Array): TextDecoder {
-  const [a, b, c] = head;
+export function textDecoderOf(contentType: string, bytes: Uint8Array): TextDecoder {
+  const [a, b, c] = bytes;
   if (a === 0xef && b === 0xbb && c === 0xbf) return new TextDecoder();
   if (a === 0xff && b === 0xfe) return new TextDecoder('utf-16le');
   if (a === 0xfe && b === 0xff) return new TextDecoder('utf-16be');
-  const fromHeader = decoderFor(/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(contentType)?.[1]);
-  if (fromHeader) return fromHeader;
-  const start = new TextDecoder('windows-1252').decode(head.subarray(0, DECLARATION_BYTES));
-  const declared = decoderFor((XML_ENCODING.exec(start) ?? META_CHARSET.exec(start))?.[1]);
-  // a declaration readable byte by byte is not in UTF-16, whatever it says
-  return declared && !declared.encoding.startsWith('utf-16') ? declared : new TextDecoder();
+  const start = new TextDecoder('windows-1252').decode(bytes.subarray(0, DECLARATION_BYTES));
+  const declared =
+    decoderFor(/;\s*charset\s*=\s*"?([^\s;"]+)/i.exec(contentType)?.[1]) ?? decoderFor((XML_ENCODING.exec(start) ?? META_CHARSET.exec(start))?.[1]);
+  if (!declared) return new TextDecoder();
+  // markup in UTF-16 has a zero byte beside its first `<`
+  const contradicted = declared.encoding.startsWith('utf-16') ? a !== 0 && b !== 0 : isUtf8(bytes);
+  return contradicted ? new TextDecoder() : declared;
 }
 
 /** Throw the abort reason when the signal fired: a cancelled call never turns into another request. */

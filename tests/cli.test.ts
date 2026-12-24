@@ -26,6 +26,6 @@ describe.skipIf(!existsSync(CLI))('cli', () => {
       return status;
     };
     expect([exit(), exit('fetch'), exit('resolve', '--key', 'K')]).toEqual([2, 2, 2]);
-    expect([exit('--help'), exit('fetch', '--help'), exit('help'), exit('-h')]).toEqual([0, 0, 0, 0]);
+    expect([exit('--help'), exit('fetch', '--help'), exit('help'), exit('-h'), exit('fetch', '-h')]).toEqual([0, 0, 0, 0, 0]);
   });
 });

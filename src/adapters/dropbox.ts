@@ -24,6 +24,8 @@ const DROPBOX_HOSTS = ['dropbox.com', 'www.dropbox.com'];
 /** Hosts that serve the bytes themselves (and allow any origin). */
 const CONTENT_HOSTS = ['dl.dropboxusercontent.com', 'www.dropboxusercontent.com'];
 const FILE_PATHS = ['/scl/fi/', '/s/'];
+/** Dropbox's own files (its installers, the site's assets): plain addresses, nobody's share. */
+const OWN_FILES = /^\/(download$|static\/)/;
 const FOLDER_PATHS = ['/scl/fo/', '/sh/'];
 
 const NEEDS_PROXY =
@@ -69,6 +71,7 @@ function resolveDropbox(url: URL, { input }: { input: string }): Resolved | unde
         : `A Dropbox folder link downloads as one zip of the whole folder; its files have no links of their own. ${NEEDS_PROXY}`,
     };
   }
+  if (OWN_FILES.test(path)) return undefined;
   // Anything else on these hosts (the home page, a file request, a new share form) is a web page, not a file.
   return {
     input, provider: 'dropbox', kind: 'unknown', read: 'none', downloadEndpoint: false,
@@ -87,7 +90,8 @@ async function dropboxName(link: Resolved, ctx: Context, { signal }: { signal?: 
   try {
     const res = await ctx.read(link, { signal: controller.signal });
     controller.abort(); // the headers are all we need: never download the folder for its name
-    if (!res.ok) throw new DeshareError(codeOfStatus(res.status), `Dropbox answered ${res.status} for this link (is it shared with anyone who has it?).`, { provider: 'dropbox', status: res.status });
+    const code = codeOfStatus(res.status);
+    if (!res.ok) throw new DeshareError(code, `Dropbox answered ${res.status} for this link${code === 'bad-response' ? '' : ' (is it shared with anyone who has it?)'}.`, { provider: 'dropbox', status: res.status });
     const name = filenameOf(res.headers);
     return name ? strip(name) : link.kind === 'archive' ? 'Dropbox folder' : 'Dropbox file';
   } finally {

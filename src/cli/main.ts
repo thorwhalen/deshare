@@ -21,7 +21,8 @@ function parse(argv: string[]) {
   const pos: string[] = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
-    if (a.startsWith('--')) {
+    if (a === '-h') flags.help = true;
+    else if (a.startsWith('--')) {
       const [k, v] = a.slice(2).split('=', 2) as [string, string | undefined];
       if (v !== undefined) flags[k] = v;
       else if (['flat', 'help'].includes(k)) flags[k] = true;
@@ -33,7 +34,7 @@ function parse(argv: string[]) {
 
 async function main(argv: string[]): Promise<number> {
   const { cmd, link, flags } = parse(argv);
-  const help = Boolean(flags.help) || cmd === 'help' || cmd === '-h';
+  const help = Boolean(flags.help) || cmd === 'help';
   if (help || !cmd || !link) {
     process.stderr.write(`${USAGE}\n`);
     return help ? 0 : 2;

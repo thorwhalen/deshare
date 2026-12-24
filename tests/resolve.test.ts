@@ -49,6 +49,7 @@ describe('resolve: Dropbox', () => {
       expect(r).toMatchObject({ provider: 'dropbox', kind: 'unknown', read: 'none', reason: expect.stringContaining('share link') });
       expect(r.play ?? r.download).toBeUndefined();
     }
+    expect(resolve('https://www.dropbox.com/download?plat=lnx.x86_64')).toMatchObject({ provider: 'http', read: 'direct' });
   });
 });
 
@@ -92,7 +93,10 @@ describe('resolve: Google Drive', () => {
       expect(resolve(page)).toMatchObject({ provider: 'gdrive', kind: 'unknown', read: 'none', reason: expect.stringContaining('web page') });
       await expect(createDeshare({ keys: { google: 'K' } }).fetchMedia(page)).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('web page') });
     }
-    expect(resolve('https://drive.google.com/thumbnail?id=1AbCdEfGhIjK&sz=w400')).toMatchObject({ provider: 'http', read: 'direct' });
+    await expect(createDeshare().list('https://drive.google.com/drive/my-drive')).rejects.toMatchObject({ message: expect.stringContaining('web page') });
+    for (const path of ['thumbnail', 'thumbnail/', 'u/0/thumbnail']) expect(resolve(`https://drive.google.com/${path}?id=1AbCdEfGhIjK&sz=w400`)).toMatchObject({ provider: 'http', read: 'direct' });
+    expect(resolve('https://drive.google.com/uc/?id=1AbCdEfGhIjK').kind).toBe('file');
+    expect(resolve('https://drive.google.com/folderview?id=1FoLdErIdXyZ')).toMatchObject({ kind: 'folder', id: '1FoLdErIdXyZ' });
   });
   it('a folder: listable with a key, read none without', () => {
     const link = 'https://drive.google.com/drive/u/0/folders/1FoLdErIdXyZ?usp=sharing';
