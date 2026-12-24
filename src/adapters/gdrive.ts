@@ -192,7 +192,7 @@ async function driveName(link: Resolved, ctx: Context, { signal }: { signal?: Ab
 
 async function driveList(link: Resolved, ctx: Context, { recursive = true, signal }: ListOptions): Promise<Entry[]> {
   const folder = link.kind === 'unknown' ? await driveInspect(link, ctx, { signal }) : link;
-  if (folder.kind !== 'folder' || !folder.id) throw new DeshareError('unsupported', (!folder.id && folder.reason) || 'Only a Google Drive folder link can be listed.', { provider: 'gdrive' });
+  if (folder.kind !== 'folder' || !folder.id) throw new DeshareError('unsupported', (folder.kind === 'unknown' && folder.reason) || 'Only a Google Drive folder link can be listed.', { provider: 'gdrive' });
   const out: Entry[] = [];
   const seen = new Set<string>();
   const walk = async (folderId: string, resourceKey: string | undefined, prefix: string): Promise<void> => {

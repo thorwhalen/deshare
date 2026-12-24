@@ -94,6 +94,7 @@ describe('resolve: Google Drive', () => {
       await expect(createDeshare({ keys: { google: 'K' } }).fetchMedia(page)).rejects.toMatchObject({ code: 'unsupported', message: expect.stringContaining('web page') });
     }
     await expect(createDeshare().list('https://drive.google.com/drive/my-drive')).rejects.toMatchObject({ message: expect.stringContaining('web page') });
+    await expect(createDeshare().list('https://docs.google.com/document/d/e/2PACX-abc/pub')).rejects.toMatchObject({ message: expect.stringContaining('folder link') });
     for (const path of ['thumbnail', 'thumbnail/', 'u/0/thumbnail']) expect(resolve(`https://drive.google.com/${path}?id=1AbCdEfGhIjK&sz=w400`)).toMatchObject({ provider: 'http', read: 'direct' });
     expect(resolve('https://drive.google.com/uc/?id=1AbCdEfGhIjK').kind).toBe('file');
     expect(resolve('https://drive.google.com/folderview?id=1FoLdErIdXyZ')).toMatchObject({ kind: 'folder', id: '1FoLdErIdXyZ' });
